@@ -168,3 +168,29 @@ Automatic Git tags are immutable references to the verified merge commit; tag
 signing is not required by this opt-in pipeline and no extra signing key is used.
 Existing release workflows retain their contracts for callers that have not opted in.
 Tests use isolated fixtures and mocked APIs.
+
+### Optional Sentry release tracking
+
+Pin the checkout of brew-ci to a reviewed full commit SHA. In the same serialized
+publication jobs, after `fast_release.py beta` and `fast_release.py promote`
+respectively, run the matching command once.
+
+```sh
+python3 .release-automation/scripts/sentry_release.py staging
+python3 .release-automation/scripts/sentry_release.py production
+```
+
+Keep `GH_TOKEN` (contents and PR read), `GITHUB_REPOSITORY` and `RELEASE_JSON`
+from the coordinator. Pass `SENTRY_ORG`, `SENTRY_PROJECT`, the exact runtime
+`SENTRY_RELEASE` including the four-part product version, and step-scoped
+`SENTRY_AUTH_TOKEN` from Actions secrets. Missing token skips all work. The
+runner needs Python 3, gh and npm. The helper installs `@sentry/cli@2.58.6`
+in a temporary directory without passing either token to npm.
+
+Staging uses the verified Beta tag. Production verifies the stable tag against
+the merged PR, release state and tested tree, then associates the merge and
+candidate SHAs with the caller repository on Sentry SaaS. A replay checks
+existing deploys by release and environment. The publication lock serializes
+the read and create steps. A failed verification exits nonzero and is safe to
+retry in the same run. The helper never publishes or modifies GitHub assets,
+tags or PRs. Existing callers are unchanged until they opt in.
