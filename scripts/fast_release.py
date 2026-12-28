@@ -85,6 +85,10 @@ def release_request(event, default):
 def current(meta, existing=None):
     active = state() if existing is None else existing
     require(active is not None and active['run_id'] == meta['run_id'] and active['candidate'] == meta['candidate'], 'Superseded candidate; no publication permitted')
+    if meta.get('version_scheme') == 'compact':
+        reservation = json.loads(get_file(RESERVATION, 'release-state'))
+        require(all(reservation[k] == meta[k] for k in ('run_id', 'source', 'base', 'version', 'candidate')),
+                'Superseded reservation')
     if meta.get('source_pr'):
         pr = api(f'pulls/{meta["source_pr"]}')
         require((pr['state'] == 'open' or active.get('phase') == 'released') and pr['head']['sha'] == meta['source'], 'Source PR changed or closed; candidate superseded')
@@ -94,12 +98,12 @@ def current(meta, existing=None):
     return active
 
 
-def write_state(meta):
+def write_state(meta, path='.release-state.json'):
     ref = api('git/ref/heads/release-state', missing=True)
     parent = ref['object']['sha'] if ref else meta['base']
     tree = api(f'git/commits/{parent}')['tree']['sha']
     blob = api('git/blobs', 'POST', {'content': json.dumps(meta, sort_keys=True), 'encoding': 'utf-8'})['sha']
-    tree = api('git/trees', 'POST', {'base_tree': tree, 'tree': [{'path': '.release-state.json', 'mode': '100644', 'type': 'blob', 'sha': blob}]})['sha']
+    tree = api('git/trees', 'POST', {'base_tree': tree, 'tree': [{'path': path, 'mode': '100644', 'type': 'blob', 'sha': blob}]})['sha']
     commit = api('git/commits', 'POST', {'message': f'Release intent {meta["run_id"]}', 'tree': tree, 'parents': [parent]})['sha']
     if ref:
         api('git/refs/heads/release-state', 'PATCH', {'sha': commit, 'force': False})
@@ -111,6 +115,120 @@ def allocate_version(today, versions):
     pattern = re.compile(re.escape(today) + r'\.([1-9][0-9]*)$')
     used = [int(m[1]) for v in versions if (m := pattern.fullmatch(v))]
     return f'{today}.{max(used, default=0) + 1}'
+
+
+COMPACT = re.compile(r'([0-9]{6})\.([1-9][0-9]*)')
+RESERVATION = '.compact-reservation.json'
+
+
+def compact_serial(version):
+    match = COMPACT.fullmatch(version)
+    require(match, 'Expected yyMMdd.x with positive unpadded x')
+    datetime.strptime('20' + match[1], '%Y%m%d')
+    return int(match[2])
+
+
+def reserve_compact(previous, run_id, source, base, now):
+    # Separate file survives legacy state updates and failed PR creation.
+    raw = get_file(RESERVATION, 'release-state')
+    last = json.loads(raw) if raw else None
+    high = 0
+    if last:
+        high = compact_serial(last['version'])
+        require(run_id >= last['run_id'], 'Newer reservation exists')
+        if last['run_id'] == run_id:
+            require((source, base) == (last['source'], last['base']), 'Reservation changed')
+            return last
+    if previous and COMPACT.fullmatch(previous['version']):
+        high = max(high, compact_serial(previous['version']))
+    # Include bare tags and Beta tags across all pages, regardless of date.
+    page = 1
+    while True:
+        tags = api(f'tags?per_page=100&page={page}')
+        for tag in tags:
+            match = re.fullmatch(r'v([0-9]{6}\.[1-9][0-9]*)(?:-beta\.[0-9]+)?', tag['name'])
+            if match:
+                high = max(high, compact_serial(match[1]))
+        if len(tags) < 100:
+            break
+        page += 1
+    version = f'{now:%y%m%d}.{high + 1}'
+    reservation = dict(version=version, run_id=run_id, source=source, base=base)
+    write_state(reservation, RESERVATION)
+    return reservation
+
+
+def compact_parent(reservation, branch):
+    """Anchor the branch to this run before creating it. Never adopt arbitrary refs."""
+    base, source = reservation['base'], reservation['source']
+    ref = api(f'git/ref/heads/{branch}', missing=True)
+    if 'anchor' not in reservation:
+        require(not ref, 'Candidate branch already exists')
+        tree = api(f'git/commits/{base}')['tree']['sha']
+        reservation['anchor'] = api('git/commits', 'POST', {
+            'message': f'Prepare candidate {reservation["run_id"]} from {source}',
+            'tree': tree, 'parents': [base]})['sha']
+        write_state(reservation, RESERVATION)
+    anchor = reservation['anchor']
+    if not ref:
+        require('parent' not in reservation, 'Candidate branch removed')
+        api('git/refs', 'POST', {'ref': f'refs/heads/{branch}', 'sha': anchor})
+    head = ref['object']['sha'] if ref else anchor
+    if 'parent' in reservation:
+        require(head in (reservation['parent'], reservation.get('candidate')), 'Candidate branch changed')
+        return reservation['parent']
+    message = f'Prepare source {source} for release'
+    if head == anchor and base != source:
+        merged = api('merges', 'POST', {'base': branch, 'head': source, 'commit_message': message})
+        head = merged['sha'] if merged else anchor
+    elif head != anchor:
+        merge = api(f'git/commits/{head}')
+        require([p['sha'] for p in merge['parents']] == [anchor, source]
+                and merge['message'] == message and merge['verification']['verified'],
+                'Unexpected candidate merge')
+    reservation['parent'] = head
+    write_state(reservation, RESERVATION)
+    return head
+
+
+def compact_commit(reservation, branch, path, raw, message):
+    parent = reservation['parent']
+    if 'candidate' not in reservation:
+        tree = api(f'git/commits/{parent}')['tree']['sha']
+        tree = api('git/trees', 'POST', {'base_tree': tree, 'tree': [
+            {'path': path, 'mode': '100644', 'type': 'blob', 'content': raw.decode()}]})['sha']
+        reservation['candidate'] = api('git/commits', 'POST', {
+            'message': message, 'tree': tree, 'parents': [parent]})['sha']
+        write_state(reservation, RESERVATION)
+    candidate = reservation['candidate']
+    head = api(f'git/ref/heads/{branch}')['object']['sha']
+    if head != candidate:
+        require(head == parent, 'Candidate branch changed')
+        api(f'git/refs/heads/{branch}', 'PATCH', {'sha': candidate, 'force': False})
+    return candidate
+
+
+def candidate_pr(request, candidate, compact):
+    if compact:
+        repo = os.environ['GITHUB_REPOSITORY']
+        query = urlencode(dict(head=repo.split('/')[0] + ':' + request['head'], state='all', per_page=2))
+        found = api('pulls?' + query)
+        if found:
+            pr = found[0]
+            require(len(found) == 1 and pr['state'] == 'open' and not pr['draft']
+                    and pr['head']['sha'] == candidate and pr['head']['ref'] == request['head']
+                    and pr['head']['repo']['full_name'] == repo and pr['base']['ref'] == request['base']
+                    and pr['body'] == request['body'], 'Unexpected candidate PR')
+            return pr
+    return api('pulls', 'POST', request)
+
+
+def validate_identity(meta):
+    if meta.get('version_scheme') == 'compact':
+        compact_serial(meta['version'])
+        stable = 'v' + meta['version']
+        require(meta['stable_tag'] == stable and meta['beta_tag'] == f'{stable}-beta.{meta["run_id"]}',
+                'Inconsistent compact tags')
 
 
 def prepare():
@@ -133,7 +251,6 @@ def prepare():
     else:
         source = event['inputs']['source_ref']
         require(re.fullmatch('[0-9a-f]{40}', source), 'source_ref must be an exact commit')
-        require(api(f'commits/{source}/branches-where-head'), 'Manual source must be a repository branch head')
     base = api(f'git/ref/heads/{default}')['object']['sha']
     run_id = int(os.environ['GITHUB_RUN_ID'])
     previous = state()
@@ -146,40 +263,54 @@ def prepare():
         if 'workflow_run' in event and previous['source'] == source:
             print('Source already registered; retry the original run if needed')
             return None
-    releases = api('releases?per_page=100')
-    versions = [r['tag_name'].removeprefix('v').split('-beta.')[0] for r in releases]
-    if previous:
-        versions.append(previous['version'])
+    if not source_pr:
+        require(api(f'commits/{source}/branches-where-head'), 'Manual source must be a repository branch head')
     product = os.environ['PRODUCT']
     version_file = 'VERSION' if product == 'omcli' else 'Support/Info.plist'
-    raw = get_file(version_file, default)
-    versions.append(raw.decode().strip() if product == 'omcli' else plistlib.loads(raw)['CFBundleShortVersionString'])
-    today = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y.%m.%d')
-    version = allocate_version(today, versions)
+    scheme = os.getenv('VERSION_SCHEME', 'calendar')
+    require(scheme in ('calendar', 'compact'), 'Unknown VERSION_SCHEME')
+    now = datetime.now(ZoneInfo('Asia/Shanghai'))
     branch = f'release/auto-{run_id}'
-    api('git/refs', 'POST', {'ref': f'refs/heads/{branch}', 'sha': base})
-    # Merge the requested source into an isolated branch before testing; never alter the developer's branch.
-    api('merges', 'POST', {'base': branch, 'head': source, 'commit_message': f'Prepare source {source} for release'})
-    parent = api(f'git/ref/heads/{branch}')['object']['sha']
+    if scheme == 'compact':
+        reservation = reserve_compact(previous, run_id, source, base, now)
+        version = reservation['version']
+        parent = compact_parent(reservation, branch)
+    else:
+        releases = api('releases?per_page=100')
+        versions = [r['tag_name'].removeprefix('v').split('-beta.')[0] for r in releases]
+        if previous:
+            versions.append(previous['version'])
+        raw = get_file(version_file, default)
+        versions.append(raw.decode().strip() if product == 'omcli' else plistlib.loads(raw)['CFBundleShortVersionString'])
+        version = allocate_version(now.strftime('%Y.%m.%d'), versions)
+        api('git/refs', 'POST', {'ref': f'refs/heads/{branch}', 'sha': base})
+        api('merges', 'POST', {'base': branch, 'head': source, 'commit_message': f'Prepare source {source} for release'})
+        parent = api(f'git/ref/heads/{branch}')['object']['sha']
     old = api(f'contents/{version_file}?ref={parent}')
     raw = base64.b64decode(old['content'])
     if product == 'omcli':
         raw = (version + '\n').encode()
     else:
         plist = plistlib.loads(raw)
-        plist['CFBundleShortVersionString'] = version
+        plist['CFBundleShortVersionString'] = version + ('.0' if scheme == 'compact' else '')
         raw = plistlib.dumps(plist, sort_keys=False)
     message = f'Release {product} {version}'
     if os.getenv('CANDIDATE_SKIP_PR_CI') == '1':
         message += '\n\n[skip ci]'
-    result = api(f'contents/{version_file}', 'PUT', {'message': message, 'branch': branch, 'sha': old['sha'], 'content': base64.b64encode(raw).decode()})
-    candidate = result['commit']['sha']
+    if scheme == 'compact':
+        candidate = compact_commit(reservation, branch, version_file, raw, message)
+    else:
+        result = api(f'contents/{version_file}', 'PUT', {'message': message, 'branch': branch, 'sha': old['sha'], 'content': base64.b64encode(raw).decode()})
+        candidate = result['commit']['sha']
     tree = api(f'git/commits/{candidate}')['tree']['sha']
-    pr = api('pulls', 'POST', {'title': f'Release {product} {version}', 'head': branch, 'base': default,
-        'body': f'Automatic candidate from source `{source}`. Candidate `{candidate}`.\nBeta builds immediately; checks run in parallel. The same artifact promotes automatically.\nRun: https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{run_id}'})
+    pr = candidate_pr({'title': f'Release {product} {version}', 'head': branch, 'base': default,
+        'body': f'Automatic candidate from source `{source}`. Candidate `{candidate}`.\nBeta builds immediately; checks run in parallel. The same artifact promotes automatically.\nRun: https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{run_id}'},
+        candidate, scheme == 'compact')
     meta = {'product': product, 'version': version, 'source': source, 'source_pr': source_pr['number'] if source_pr else None, 'candidate': candidate, 'tree': tree, 'base': base, 'default': default, 'branch': branch, 'pr': pr['number'], 'run_id': run_id, 'beta_tag': f'v{version}-beta.{run_id}', 'stable_tag': f'v{version}', 'phase': 'preparing'}
     if 'workflow_run' in event:
         meta['request_branch'] = source_pr['head']['ref']
+    if scheme == 'compact':
+        meta['version_scheme'] = scheme
     write_state(meta)
     if previous and previous.get('phase') != 'released':
         old_pr = api(f'pulls/{previous["pr"]}')
@@ -190,6 +321,7 @@ def prepare():
 
 
 def manifest(meta, directory):
+    validate_identity(meta)
     name = f'omcli-{meta["version"]}.tar.gz' if meta['product'] == 'omcli' else f'miniTools-{meta["version"]}.zip'
     path = directory / name
     require(path.is_file(), f'Missing artifact {name}')
@@ -201,10 +333,14 @@ def manifest(meta, directory):
 
 
 def verify_payload(meta, directory):
+    validate_identity(meta)
     manifest_path = directory / 'release-manifest.json'
     payload = json.loads(manifest_path.read_text())
     for field in ('product', 'version', 'candidate', 'tree', 'run_id', 'beta_tag'):
         require(payload[field] == meta[field], f'Manifest mismatch: {field}')
+    if meta.get('version_scheme') == 'compact':
+        for field in ('version_scheme', 'stable_tag', 'source'):
+            require(payload.get(field) == meta[field], f'Manifest mismatch: {field}')
     name = f'omcli-{meta["version"]}.tar.gz' if meta['product'] == 'omcli' else f'miniTools-{meta["version"]}.zip'
     require(payload['asset'] == name, 'Unexpected artifact path')
     digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
@@ -218,6 +354,12 @@ def verify_payload(meta, directory):
             for member in members:
                 require(member.name.startswith(prefix) and '..' not in Path(member.name).parts and not member.issym() and not member.islnk(), 'Unsafe archive')
             require(archive.extractfile(prefix + 'VERSION').read().decode().strip() == meta['version'], 'Embedded version mismatch')
+            if meta.get('version_scheme') == 'compact':
+                require(len({str(Path(m.name)) for m in members}) == len(members)
+                        and all(m.isfile() or m.isdir() for m in members), 'Unsafe archive members')
+                for binary in ('omcli', 'omcli-lockscreen', 'omcli-sidecar'):
+                    entry = archive.getmember(prefix + 'bin/' + binary)
+                    require(entry.isfile() and entry.size and entry.mode & 0o111, 'Invalid executable')
     return payload
 
 

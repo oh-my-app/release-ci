@@ -46,7 +46,7 @@ livecheck and normal stable updaters continue to see only stable Releases.
 Maintenance starts with [AGENTS.md](AGENTS.md), this README and
 [VERSIONING.md](VERSIONING.md). This repository owns the shared release contracts.
 
-## Release contract
+## Default release contract
 
 - Canonical versions use `YYYY.MM.DD.N`, without a leading `v`.
 - Git tags use `vYYYY.MM.DD.N`.
@@ -173,6 +173,14 @@ signing is not required by this opt-in pipeline and no extra signing key is used
 Existing release workflows retain their contracts for callers that have not opted in.
 Tests use isolated fixtures and mocked APIs.
 
+To opt into [compact versions](VERSIONING.md#compact-candidates), pin all steps
+to the same reviewed revision and set `VERSION_SCHEME=compact` on `prepare`.
+Pass its unchanged `metadata` as `RELEASE_JSON` to all later steps. `version`
+is `yyMMdd.x` for both products. Only the Apple plist receives a trailing `.0`.
+Use `20${version}.${GITHUB_RUN_NUMBER}` for the Sparkle build number. Validate
+the three compiled omcli entries on macOS and run the unpacked `bin/omcli
+--version` with `OMCLI_USE_BUNDLED=1` and an isolated HOME.
+
 ### Optional label requests and candidate checks
 
 Use a read-only `.github/workflows/release-request.yml` named `Release request`
@@ -209,7 +217,7 @@ python3 .release-automation/scripts/sentry_release.py production
 
 Keep `GH_TOKEN` (contents and PR read), `GITHUB_REPOSITORY` and `RELEASE_JSON`
 from the coordinator. Pass `SENTRY_ORG`, `SENTRY_PROJECT`, the exact runtime
-`SENTRY_RELEASE` including the four-part product version, and step-scoped
+`SENTRY_RELEASE` including the product version (optional Apple `.0`), and step-scoped
 `SENTRY_AUTH_TOKEN` from Actions secrets. Missing token skips all work. The
 runner needs Python 3, gh and npm. The helper installs `@sentry/cli@2.58.6`
 in a temporary directory without passing either token to npm.
