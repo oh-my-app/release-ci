@@ -70,21 +70,81 @@ def release_request(event, default):
     branch = signal['head_branch']
     if not branch or branch.startswith('release/auto-'):
         return None
+    return matching_pr(default, branch, signal['head_sha'], signal.get('pull_requests'))
+
+
+def matching_pr(default, branch, sha, linked):
     # GitHub may leave workflow_run.pull_requests empty. Require a unique live match.
+    repo = os.environ['GITHUB_REPOSITORY']
     query = urlencode({'head': repo.split('/')[0] + ':' + branch,
                        'base': default, 'state': 'open', 'per_page': 2})
     matches = api('pulls?' + query)
-    if len(matches) != 1 or not eligible(matches[0], default, signal['head_sha'], branch):
+    if len(matches) != 1 or not eligible(matches[0], default, sha, branch):
         return None
-    linked = signal.get('pull_requests') or []
     if linked and [p['number'] for p in linked] != [matches[0]['number']]:
         return None
     return matches[0]
 
 
+def protected_request(event, default):
+    """Only the writer's explicit release label authorizes this PR head."""
+    repo = os.environ['GITHUB_REPOSITORY']
+    ref = f'refs/heads/{default}'
+    require(repo == 'oh-my-brew/miniTools' and os.environ['PRODUCT'] == 'miniTools'
+            and os.environ['VERSION_SCHEME'] == 'compact'
+            and os.environ['GITHUB_REF'] == ref
+            and os.environ['GITHUB_WORKFLOW_REF'] == f'{repo}/.github/workflows/beta.yml@{ref}'
+            and event['repository']['full_name'] == repo
+            and event['sender']['login'] == os.environ['GITHUB_ACTOR'],
+            'Unexpected protected release context')
+    if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+        require(not event.get('pull_request') and 'workflow_run' not in event, 'Invalid dispatch')
+        return None
+    require(os.environ['GITHUB_EVENT_NAME'] == 'pull_request_target'
+            and event['action'] == 'labeled' and event['label']['name'] == 'release',
+            'Expected an explicit release label')
+    pr = event['pull_request']
+    branch, sha = pr['head']['ref'], pr['head']['sha']
+    if not (pr['number'] == event['number'] and branch and branch not in (default, 'release-state')
+            and re.fullmatch('[0-9a-f]{40}', sha)
+            and eligible(pr, default, sha, branch)):
+        return None
+    return matching_pr(default, branch, sha, [pr])
+
+
+def check_build_inputs(base, source):
+    """Compare complete Git trees, including modes, before running a privileged Apple build."""
+    def inputs(commit):
+        tree = api(f'git/trees/{commit}?recursive=1')
+        require(tree['truncated'] is False and tree['tree'], 'Incomplete release tree')
+        result = {}
+        for entry in tree['tree']:
+            path = entry['path']
+            if entry['type'] == 'tree':
+                continue
+            if (entry['type'] == 'blob' and entry['mode'] == '100644'
+                    and re.fullmatch(r'(?:Sources|Tests/MiniToolsTests)/(?:[A-Za-z0-9_]+/)*'
+                                     r'[A-Za-z0-9_+]+\.swift|(?:docs/)?[A-Za-z0-9_-]+\.md', path)):
+                continue
+            result[path] = entry['mode'], entry['type'], entry['sha']
+        return result
+
+    require(inputs(base) == inputs(source),
+            'Release build inputs changed; review and merge first, then dispatch from the default branch')
+
+
+def check_writer(actor):
+    permission = api(f'collaborators/{actor}/permission')['permission']
+    require(permission in ('admin', 'write', 'maintain'), 'Only repository writers can request a release')
+
+
 def current(meta, existing=None):
     active = state() if existing is None else existing
     require(active is not None and active['run_id'] == meta['run_id'] and active['candidate'] == meta['candidate'], 'Superseded candidate; no publication permitted')
+    if active.get('request_actor') or meta.get('request_actor'):
+        require(all(active[k] == meta[k] for k in ('request_actor', 'request_branch', 'source_pr',
+                                                   'source', 'base', 'default', 'tree', 'pr', 'branch')),
+                'Protected release identity changed')
     if meta.get('version_scheme') == 'compact':
         reservation = json.loads(get_file(RESERVATION, 'release-state'))
         require(all(reservation[k] == meta[k] for k in ('run_id', 'source', 'base', 'version', 'candidate')),
@@ -95,6 +155,19 @@ def current(meta, existing=None):
         if meta.get('request_branch') and active.get('phase') != 'released':
             require(eligible(pr, meta['default'], meta['source'], meta['request_branch']),
                     'Release request withdrawn')
+            if meta.get('request_actor'):
+                check_writer(meta['request_actor'])
+                candidate = api(f'pulls/{meta["pr"]}')
+                repo = os.environ['GITHUB_REPOSITORY']
+                require(candidate['head']['sha'] == meta['candidate']
+                        and candidate['head']['ref'] == meta['branch']
+                        and candidate['head']['repo']['full_name'] == repo
+                        and candidate['base']['ref'] == meta['default']
+                        and candidate['base']['repo']['full_name'] == repo
+                        and (candidate['merged'] or (
+                            candidate['state'] == 'open' and not candidate['draft']
+                            and candidate['base']['sha'] == meta['base'])),
+                        'Candidate PR changed')
     return active
 
 
@@ -237,9 +310,17 @@ def prepare():
     default = repo['default_branch']
     source_pr = event.get('pull_request')
     actor = os.environ['GITHUB_ACTOR']
-    permission = api(f'collaborators/{actor}/permission')['permission']
-    require(permission in ('admin', 'write', 'maintain'), 'Only repository writers can request a release')
-    if 'workflow_run' in event:
+    check_writer(actor)
+    protected = os.getenv('PROTECTED_RELEASE_REQUEST') == '1'
+    if (os.environ.get('GITHUB_REPOSITORY') == 'oh-my-brew/miniTools'
+            and os.getenv('GITHUB_EVENT_NAME') == 'pull_request_target'):
+        require(protected, 'Protected release request must be enabled')
+    if protected:
+        source_pr = protected_request(event, default)
+        if os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch' and not source_pr:
+            print('Ignoring ineligible release label')
+            return None
+    elif 'workflow_run' in event:
         source_pr = release_request(event, default)
         if not source_pr:
             print('Ignoring ineligible release request')
@@ -260,11 +341,16 @@ def prepare():
             require(previous['source'] == source, 'Rerun source changed')
             current(previous)
             return previous
-        if 'workflow_run' in event and previous['source'] == source:
+        if ('workflow_run' in event or (protected and source_pr)) and previous['source'] == source:
             print('Source already registered; retry the original run if needed')
             return None
     if not source_pr:
         require(api(f'commits/{source}/branches-where-head'), 'Manual source must be a repository branch head')
+    if protected:
+        require(os.environ['GITHUB_WORKFLOW_SHA'] == os.environ['GITHUB_SHA'] == base,
+                'Release workflow is no longer at the default branch head')
+        if source_pr:
+            require(event['pull_request']['base']['sha'] == base, 'Release request base changed')
     product = os.environ['PRODUCT']
     version_file = 'VERSION' if product == 'omcli' else 'Support/Info.plist'
     scheme = os.getenv('VERSION_SCHEME', 'calendar')
@@ -272,9 +358,13 @@ def prepare():
     now = datetime.now(ZoneInfo('Asia/Shanghai'))
     branch = f'release/auto-{run_id}'
     if scheme == 'compact':
+        if protected and source != base:
+            check_build_inputs(base, source)
         reservation = reserve_compact(previous, run_id, source, base, now)
         version = reservation['version']
         parent = compact_parent(reservation, branch)
+        if protected and source != base:
+            check_build_inputs(base, parent)
     else:
         releases = api('releases?per_page=100')
         versions = [r['tag_name'].removeprefix('v').split('-beta.')[0] for r in releases]
@@ -307,7 +397,10 @@ def prepare():
         'body': f'Automatic candidate from source `{source}`. Candidate `{candidate}`.\nBeta builds immediately; checks run in parallel. The same artifact promotes automatically.\nRun: https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{run_id}'},
         candidate, scheme == 'compact')
     meta = {'product': product, 'version': version, 'source': source, 'source_pr': source_pr['number'] if source_pr else None, 'candidate': candidate, 'tree': tree, 'base': base, 'default': default, 'branch': branch, 'pr': pr['number'], 'run_id': run_id, 'beta_tag': f'v{version}-beta.{run_id}', 'stable_tag': f'v{version}', 'phase': 'preparing'}
-    if 'workflow_run' in event:
+    if protected and source_pr:
+        meta['request_actor'] = actor
+        meta['request_branch'] = source_pr['head']['ref']
+    elif 'workflow_run' in event:
         meta['request_branch'] = source_pr['head']['ref']
     if scheme == 'compact':
         meta['version_scheme'] = scheme
@@ -328,6 +421,7 @@ def manifest(meta, directory):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     (directory / (name + '.sha256')).write_text(f'{digest}  {name}\n')
     result = dict(meta, asset=name, sha256=digest)
+    result.pop('request_actor', None)
     (directory / 'release-manifest.json').write_text(json.dumps(result, sort_keys=True) + '\n')
     return result
 

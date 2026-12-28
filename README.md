@@ -204,6 +204,31 @@ approval requests from bot-created PRs. The squash title remains unchanged.
 Without this opt-in the original candidate message is preserved. Verify branch
 rules before opting in, since skipped checks may remain pending.
 
+### Protected miniTools requests
+
+For `oh-my-brew/miniTools` only, set `PROTECTED_RELEASE_REQUEST=1` alongside
+`VERSION_SCHEME=compact` in the trusted default-branch `beta.yml` prepare step.
+Use `pull_request_target` with **only** `types: [labeled]` and keep
+`workflow_dispatch` for exact same-repository branch heads. Other callers
+continue to use their existing triggers. Filter non-release labels, drafts,
+forks, candidates and non-default bases before taking the publication lock.
+Prepare uses only the pinned coordinator and GitHub metadata.
+
+The writer adding `release` authorizes the head in that event. A new push needs
+a fresh label action. The coordinator checks the workflow ref and SHA, sender,
+unique live PR and requested head before allocating a candidate. It rechecks
+the source, label, writer and candidate before signing and publishing. Retry a
+registered request in its original run.
+
+For a source other than the default head, only regular non-executable Swift
+files under `Sources/` or `Tests/MiniToolsTests/` and Markdown at the root or
+in `docs/` may differ. Both the source and merged parent must pass the full
+tree comparison. Review and merge build inputs, dependencies and workflow
+changes first, then dispatch the default head. Run candidate tests on an
+isolated read-only runner without secrets. Report their result in a separate
+trusted job without a product checkout. Signing jobs must never run tests,
+launch candidate executables or consume artifacts supplied by a PR.
+
 ### Optional Sentry release tracking
 
 Pin the checkout of brew-ci to a reviewed full commit SHA. In the same serialized
