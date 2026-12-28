@@ -92,7 +92,10 @@ class ReceiptTests(unittest.TestCase):
         self.active.update(product='miniTools', version_scheme='compact', version='261229.1',
                            beta_tag='v261229.1-beta.41', stable_tag='v261229.1')
         os.environ.update(RELEASE_JSON=json.dumps(self.active), SENTRY_RELEASE='app@261229.1.0+20261229.1.41')
-        self.test_two_stages_retries_and_late_beta()
+        self.active.update(source='s', base='b')
+        os.environ['RELEASE_JSON'] = json.dumps(self.active)
+        with patch.object(s.coordinator, 'get_file', return_value=json.dumps(self.active)):
+            self.test_two_stages_retries_and_late_beta()
         for bad in ('app@261229.11', 'app@261229.1.1'):
             os.environ['SENTRY_RELEASE'] = bad
             with self.assertRaises(ValueError):

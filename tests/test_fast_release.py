@@ -41,19 +41,84 @@ class FastReleaseTests(unittest.TestCase):
     def test_compact_reservation(self, api, read, write):
         now = m.datetime(2026, 12, 29)
         api.return_value = [{'name':'v2026.12.28.999'}]
-        self.assertEqual(m.reserve_compact(self.meta(), 11, 's', 'b', now), '261229.1')
+        self.assertEqual(m.reserve_compact(self.meta(), 11, 's', 'b', now)['version'], '261229.1')
         read.return_value = json.dumps(write.call_args.args[0])
         self.assertEqual(write.call_args.args[1], m.RESERVATION)
         tomorrow = m.datetime(2026, 12, 30)
-        self.assertEqual(m.reserve_compact(None, 11, 's', 'b', tomorrow), '261229.1')
-        self.assertEqual(m.reserve_compact(None, 12, 's', 'b', tomorrow), '261230.2')
+        self.assertEqual(m.reserve_compact(None, 11, 's', 'b', tomorrow)['version'], '261229.1')
+        self.assertEqual(m.reserve_compact(None, 12, 's', 'b', tomorrow)['version'], '261230.2')
         with self.assertRaises(ValueError):
             m.reserve_compact(None, 10, 's', 'b', tomorrow)
         api.side_effect = [[{'name':'v261225.4'}]*100, [{'name':'v261226.37-beta.123'}]]
-        self.assertEqual(m.reserve_compact({'version':'261228.35'}, 13, 's', 'b', tomorrow), '261230.38')
+        self.assertEqual(m.reserve_compact({'version':'261228.35'}, 13, 's', 'b', tomorrow)['version'], '261230.38')
         for bad in ('261229.0','261229.03','260229.1','20261229.1','261229.1.0'):
             with self.assertRaises(ValueError):
                 m.compact_serial(bad)
+
+    @patch.object(m, 'write_state')
+    @patch.object(m, 'api')
+    def test_interrupted_branch_and_version_commit(self, api, write):
+        branch = 'release/auto-12'
+        data = dict(source='base', base='base', run_id=12, version='261229.1')
+        ref = lambda sha: {'object': {'sha': sha}}
+        api.return_value = ref('unrelated')
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            m.compact_parent(data, branch)
+        write.assert_not_called()
+        api.side_effect = [None, {'tree': {'sha':'tree'}}, {'sha':'anchor'}, TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            m.compact_parent(data, branch)
+        self.assertEqual(data['anchor'], 'anchor')
+        api.side_effect = [ref('anchor')]
+        self.assertEqual(m.compact_parent(data, branch), 'anchor')
+        api.side_effect = [{'tree': {'sha':'tree'}}, {'sha':'changed'}, {'sha':'v'},
+                           ref('anchor'), TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            m.compact_commit(data, branch, 'VERSION', b'261229.1\n', 'release')
+        self.assertEqual(data['candidate'], 'v')
+        for head in ('v','anchor','someone-else'):
+            api.reset_mock()
+            api.side_effect = [ref(head), ref(head), {}]
+            if head == 'someone-else':
+                with self.assertRaisesRegex(ValueError, 'branch changed'):
+                    m.compact_parent(data, branch)
+                self.assertEqual(api.call_count, 1)
+                continue
+            m.compact_parent(data, branch)
+            self.assertEqual(m.compact_commit(data, branch, 'VERSION', b'261229.1\n', 'release'), 'v')
+            self.assertEqual(api.call_count, 2 if head == 'v' else 3)
+            if head == 'anchor':
+                self.assertFalse(api.call_args.args[2]['force'])
+
+    @patch.object(m, 'api')
+    def test_interrupted_pr_cannot_adopt_changed_head_or_closed_pr(self, api):
+        request = dict(head='release/auto-12', base='main', body='exact identity')
+        pr = dict(head=dict(ref=request['head'], sha='v', repo=dict(full_name=os.environ['GITHUB_REPOSITORY'])),
+                  base=dict(ref='main'), body=request['body'], state='open', draft=False)
+        api.return_value = [pr]
+        self.assertEqual(m.candidate_pr(request, 'v', True), pr)
+        for changed in ([pr, pr], [dict(pr, state='closed')], [dict(pr, body='other')],
+                        [dict(pr, head=dict(pr['head'], sha='changed'))]):
+            api.return_value = changed
+            with self.assertRaisesRegex(ValueError, 'Unexpected candidate PR'):
+                m.candidate_pr(request, 'v', True)
+        self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
+
+    @patch.object(m, 'write_state')
+    @patch.object(m, 'api')
+    def test_resume_only_verified_merge_of_exact_parents(self, api, write):
+        reservation = dict(anchor='a', source='s', base='b')
+        merge = dict(parents=[dict(sha='a'), dict(sha='s')], message='Prepare source s for release',
+                     verification=dict(verified=True))
+        for changed in (dict(verification=dict(verified=False)), dict(parents=[]), dict(message='other')):
+            api.side_effect = [{'object': {'sha':'m'}}, dict(merge, **changed)]
+            with self.assertRaisesRegex(ValueError, 'Unexpected candidate merge'):
+                m.compact_parent(reservation, 'release/auto-12')
+        write.assert_not_called()
+        api.side_effect = [{'object': {'sha':'m'}}, merge]
+        self.assertEqual(m.compact_parent(reservation, 'release/auto-12'), 'm')
+        self.assertEqual(reservation['parent'], 'm')
+        self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
 
     def test_compact_package_and_tag_contract(self):
         meta = dict(self.meta(), version_scheme='compact', version='261229.1',
@@ -203,8 +268,8 @@ class FastReleaseTests(unittest.TestCase):
     @patch.dict(os.environ, {'GITHUB_REPOSITORY':'oh-my-brew/omcli','GITHUB_ACTOR':'writer','GITHUB_RUN_ID':'100','PRODUCT':'omcli'})
     def test_prepare_creates_independent_pr_without_rewriting_source(self, api, state, get_file, write_state):
         source='a'*40; candidate='b'*40
-        responses=[{'default_branch':'main'},{'permission':'write'},[{'name':'dev'}],
-            {'object':{'sha':'c'*40}},[],{},None,{'object':{'sha':source}},
+        responses=[{'default_branch':'main'},{'permission':'write'},{'object':{'sha':'c'*40}},
+            [{'name':'dev'}],[],{},None,{'object':{'sha':source}},
             {'sha':'blob','content':base64.b64encode(b'old').decode()},
             {'commit':{'sha':candidate}},{'tree':{'sha':'tree'}},{'number':7,'html_url':'https://example/pr/7'}]
         with tempfile.TemporaryDirectory() as temp:
@@ -219,7 +284,7 @@ class FastReleaseTests(unittest.TestCase):
             event.write_text('{"workflow_run":{}}')
             pr = dict(draft=False, number=9, head=dict(sha=source, ref='topic',
                       repo={'full_name':os.environ['GITHUB_REPOSITORY']}))
-            api.side_effect = responses[:2] + responses[3:]
+            api.side_effect = responses[:3] + responses[4:]
             with patch.dict(os.environ,{'GITHUB_EVENT_PATH':str(event), 'CANDIDATE_SKIP_PR_CI':'1'}), \
                     patch.object(m, 'release_request', return_value=pr):
                 result=m.prepare()
