@@ -142,11 +142,15 @@ checks used by `.github/workflows/ci.yml` are:
 
 ```sh
 python3 -m unittest discover -s tests -v
-bash -n scripts/source_release.sh scripts/source_beta.sh scripts/promote_source_beta.sh
+bash -n scripts/source_release.sh
+bash -n scripts/source_beta.sh
+bash -n scripts/promote_source_beta.sh
 git diff --check
 ```
 
-These checks do not require publishing a product or creating a release tag.
+These checks run on Ubuntu without publishing a product or creating a release
+tag. New commits supersede earlier checks on the same PR. Product release
+workflows keep their caller-selected runners.
 
 ## Candidate-first automatic releases
 
@@ -168,6 +172,29 @@ Automatic Git tags are immutable references to the verified merge commit; tag
 signing is not required by this opt-in pipeline and no extra signing key is used.
 Existing release workflows retain their contracts for callers that have not opted in.
 Tests use isolated fixtures and mocked APIs.
+
+### Optional label requests and candidate checks
+
+Use a read-only `.github/workflows/release-request.yml` named `Release request`
+for `pull_request` events (`labeled`, `synchronize`, `ready_for_review`).
+Run a no-op only for same-repository, ready development PRs targeting the default
+branch with `release` set. Never check out code or pass artifacts in this signal.
+Use `workflow_run` with `workflows: [Release request]` and `types: [completed]`
+on the trusted default-branch release workflow. Keep `workflow_dispatch`.
+Filter failed, fork and candidate signals before the publication lock.
+
+`fast_release.py prepare` checks the run identity, writer permission and the
+unique live PR matching the repository, branch, SHA, base, readiness and label.
+An ignored or duplicate signal produces no outputs. Gate all direct dependents
+on a nonempty `needs.prepare.outputs.candidate`. Removing the label or changing
+the source invalidates publication. Retry the original release run on failure.
+
+Set `CANDIDATE_SKIP_PR_CI=1` on `prepare` only when the caller runs **all**
+required checks on the exact candidate and reports required statuses itself.
+This adds `[skip ci]` solely to the generated version commit to avoid duplicate
+approval requests from bot-created PRs. The squash title remains unchanged.
+Without this opt-in the original candidate message is preserved. Verify branch
+rules before opting in, since skipped checks may remain pending.
 
 ### Optional Sentry release tracking
 

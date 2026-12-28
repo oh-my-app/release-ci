@@ -112,6 +112,49 @@ class FastReleaseTests(unittest.TestCase):
         self.assertEqual(api.call_count,2)
 
 
+    @patch.dict(os.environ, {'GITHUB_ACTOR': 'writer'})
+    @patch.object(m, 'api')
+    def test_release_request_checks_signal_and_live_pr(self, api):
+        repo = {'full_name': os.environ['GITHUB_REPOSITORY']}
+        signal = dict(conclusion='success', event='pull_request', run_attempt=1,
+                      path='.github/workflows/release-request.yml', actor={'login': 'writer'},
+                      head_sha='a'*40, head_branch='topic/a&b', head_repository=repo)
+        event = dict(action='completed', workflow_run=signal)
+        pr = dict(number=7, state='open', draft=False, labels=[{'name': 'release'}],
+                  base=dict(repo=repo, ref='main'), head=dict(repo=repo, ref='topic/a&b', sha='a'*40))
+        api.return_value = [pr]
+        self.assertEqual(m.release_request(event, 'main'), pr)
+        self.assertIn('topic%2Fa%26b', api.call_args.args[0])
+        for change in (dict(conclusion='failure'), dict(event='push'), dict(run_attempt=2),
+                       dict(path='other.yml'), dict(actor={'login':'other'}), dict(head_repository=None),
+                       dict(head_repository={'full_name':'fork/repo'}), dict(head_sha='b'*40),
+                       dict(head_branch='release/auto-123'), dict(pull_requests=[{'number':42}])):
+            self.assertIsNone(m.release_request(dict(event, workflow_run=dict(signal, **change)), 'main'))
+        for matches in ([], [pr, pr], [dict(pr, draft=True)], [dict(pr, state='closed')],
+                        [dict(pr, labels=[])], [dict(pr, base=dict(pr['base'], ref='other'))],
+                        [dict(pr, head=dict(pr['head'], repo=None))]):
+            api.return_value = matches
+            self.assertIsNone(m.release_request(event, 'main'))
+        meta = dict(self.meta(), source_pr=7, source='a'*40, request_branch='topic/a&b', default='main')
+        api.return_value = dict(pr, labels=[])
+        with self.assertRaisesRegex(ValueError, 'withdrawn'):
+            m.current(meta, meta)
+
+    @patch.dict(os.environ, {'GITHUB_ACTOR':'writer', 'GITHUB_RUN_ID':'12', 'GITHUB_EVENT_PATH':'fixture'})
+    @patch.object(m, 'api')
+    def test_ignored_and_repeated_signal_cannot_allocate(self, api):
+        api.side_effect = [{'default_branch':'main'}, {'permission':'write'}]
+        with patch.object(m.Path, 'read_text', return_value='{"workflow_run":{}}'), \
+                patch.object(m, 'state', return_value=self.meta()), \
+                patch.object(m, 'release_request') as request:
+            request.return_value = None
+            self.assertIsNone(m.prepare())
+            request.return_value = dict(draft=False, number=1, head=dict(sha='c'*40, ref='topic',
+                                        repo={'full_name':os.environ['GITHUB_REPOSITORY']}))
+            api.side_effect = [{'default_branch':'main'}, {'permission':'write'}, {'object':{'sha':'a'*40}}]
+            self.assertIsNone(m.prepare())
+        self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
+
     @patch.object(m, 'write_state')
     @patch.object(m, 'get_file', return_value=b'2026.10.21.1\n')
     @patch.object(m, 'state', return_value=None)
@@ -119,14 +162,29 @@ class FastReleaseTests(unittest.TestCase):
     @patch.dict(os.environ, {'GITHUB_REPOSITORY':'oh-my-brew/omcli','GITHUB_ACTOR':'writer','GITHUB_RUN_ID':'100','PRODUCT':'omcli'})
     def test_prepare_creates_independent_pr_without_rewriting_source(self, api, state, get_file, write_state):
         source='a'*40; candidate='b'*40
-        api.side_effect=[{'default_branch':'main'},{'permission':'write'},[{'name':'dev'}],
+        responses=[{'default_branch':'main'},{'permission':'write'},[{'name':'dev'}],
             {'object':{'sha':'c'*40}},[],{},None,{'object':{'sha':source}},
             {'sha':'blob','content':base64.b64encode(b'old').decode()},
             {'commit':{'sha':candidate}},{'tree':{'sha':'tree'}},{'number':7,'html_url':'https://example/pr/7'}]
         with tempfile.TemporaryDirectory() as temp:
             event=Path(temp)/'event.json';event.write_text(json.dumps({'inputs':{'source_ref':source}}))
-            with patch.dict(os.environ,{'GITHUB_EVENT_PATH':str(event)}):
+            api.side_effect = responses
+            with patch.dict(os.environ,{'GITHUB_EVENT_PATH':str(event), 'CANDIDATE_SKIP_PR_CI':'0'}):
                 result=m.prepare()
+            update = next(c for c in api.call_args_list if c.args[:2] == ('contents/VERSION', 'PUT'))
+            self.assertNotIn('[skip ci]', update.args[2]['message'])
+            api.reset_mock()
+            write_state.reset_mock()
+            event.write_text('{"workflow_run":{}}')
+            pr = dict(draft=False, number=9, head=dict(sha=source, ref='topic',
+                      repo={'full_name':os.environ['GITHUB_REPOSITORY']}))
+            api.side_effect = responses[:2] + responses[3:]
+            with patch.dict(os.environ,{'GITHUB_EVENT_PATH':str(event), 'CANDIDATE_SKIP_PR_CI':'1'}), \
+                    patch.object(m, 'release_request', return_value=pr):
+                result=m.prepare()
+            update = next(c for c in api.call_args_list if c.args[:2] == ('contents/VERSION', 'PUT'))
+            self.assertIn('[skip ci]', update.args[2]['message'])
+            self.assertEqual((result['source_pr'], result['source'], result['request_branch']), (9, source, 'topic'))
         self.assertEqual(result['candidate'],candidate)
         self.assertEqual(result['pr'],7)
         self.assertTrue(any(c.args[:2]==('pulls','POST') for c in api.call_args_list))

@@ -11,6 +11,7 @@ import plistlib
 import re
 import subprocess
 import tarfile
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 
@@ -44,12 +45,52 @@ def state():
     return json.loads(raw) if raw else None
 
 
+def eligible(pr, default, sha, branch):
+    repo = os.environ['GITHUB_REPOSITORY']
+    return (pr['state'] == 'open' and not pr['draft']
+            and pr['base']['repo']['full_name'] == repo and pr['base']['ref'] == default
+            and (pr['head']['repo'] or {}).get('full_name') == repo
+            and pr['head']['sha'] == sha and pr['head']['ref'] == branch
+            and not branch.startswith('release/auto-')
+            and any(label['name'] == 'release' for label in pr['labels']))
+
+
+def release_request(event, default):
+    """Use GitHub's run identity and live PR data, never PR files or artifacts."""
+    signal = event['workflow_run']
+    repo = os.environ['GITHUB_REPOSITORY']
+    if not (event['action'] == 'completed' and signal['conclusion'] == 'success'
+            and signal['event'] == 'pull_request'
+            and signal['path'] == '.github/workflows/release-request.yml'
+            and (signal['head_repository'] or {}).get('full_name') == repo
+            and signal['actor']['login'] == os.environ['GITHUB_ACTOR']
+            and signal['run_attempt'] == 1
+            and re.fullmatch('[0-9a-f]{40}', signal['head_sha'])):
+        return None
+    branch = signal['head_branch']
+    if not branch or branch.startswith('release/auto-'):
+        return None
+    # GitHub may leave workflow_run.pull_requests empty. Require a unique live match.
+    query = urlencode({'head': repo.split('/')[0] + ':' + branch,
+                       'base': default, 'state': 'open', 'per_page': 2})
+    matches = api('pulls?' + query)
+    if len(matches) != 1 or not eligible(matches[0], default, signal['head_sha'], branch):
+        return None
+    linked = signal.get('pull_requests') or []
+    if linked and [p['number'] for p in linked] != [matches[0]['number']]:
+        return None
+    return matches[0]
+
+
 def current(meta, existing=None):
     active = state() if existing is None else existing
     require(active is not None and active['run_id'] == meta['run_id'] and active['candidate'] == meta['candidate'], 'Superseded candidate; no publication permitted')
     if meta.get('source_pr'):
         pr = api(f'pulls/{meta["source_pr"]}')
         require((pr['state'] == 'open' or active.get('phase') == 'released') and pr['head']['sha'] == meta['source'], 'Source PR changed or closed; candidate superseded')
+        if meta.get('request_branch') and active.get('phase') != 'released':
+            require(eligible(pr, meta['default'], meta['source'], meta['request_branch']),
+                    'Release request withdrawn')
     return active
 
 
@@ -80,6 +121,11 @@ def prepare():
     actor = os.environ['GITHUB_ACTOR']
     permission = api(f'collaborators/{actor}/permission')['permission']
     require(permission in ('admin', 'write', 'maintain'), 'Only repository writers can request a release')
+    if 'workflow_run' in event:
+        source_pr = release_request(event, default)
+        if not source_pr:
+            print('Ignoring ineligible release request')
+            return None
     if source_pr:
         require(source_pr['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'] and not source_pr['draft'], 'Only ready same-repository PRs can release')
         require(not source_pr['head']['ref'].startswith('release/auto-'), 'Candidate PR cannot recursively release')
@@ -97,6 +143,9 @@ def prepare():
             require(previous['source'] == source, 'Rerun source changed')
             current(previous)
             return previous
+        if 'workflow_run' in event and previous['source'] == source:
+            print('Source already registered; retry the original run if needed')
+            return None
     releases = api('releases?per_page=100')
     versions = [r['tag_name'].removeprefix('v').split('-beta.')[0] for r in releases]
     if previous:
@@ -120,12 +169,17 @@ def prepare():
         plist = plistlib.loads(raw)
         plist['CFBundleShortVersionString'] = version
         raw = plistlib.dumps(plist, sort_keys=False)
-    result = api(f'contents/{version_file}', 'PUT', {'message': f'Release {product} {version}', 'branch': branch, 'sha': old['sha'], 'content': base64.b64encode(raw).decode()})
+    message = f'Release {product} {version}'
+    if os.getenv('CANDIDATE_SKIP_PR_CI') == '1':
+        message += '\n\n[skip ci]'
+    result = api(f'contents/{version_file}', 'PUT', {'message': message, 'branch': branch, 'sha': old['sha'], 'content': base64.b64encode(raw).decode()})
     candidate = result['commit']['sha']
     tree = api(f'git/commits/{candidate}')['tree']['sha']
     pr = api('pulls', 'POST', {'title': f'Release {product} {version}', 'head': branch, 'base': default,
         'body': f'Automatic candidate from source `{source}`. Candidate `{candidate}`.\nBeta builds immediately; checks run in parallel. The same artifact promotes automatically.\nRun: https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{run_id}'})
     meta = {'product': product, 'version': version, 'source': source, 'source_pr': source_pr['number'] if source_pr else None, 'candidate': candidate, 'tree': tree, 'base': base, 'default': default, 'branch': branch, 'pr': pr['number'], 'run_id': run_id, 'beta_tag': f'v{version}-beta.{run_id}', 'stable_tag': f'v{version}', 'phase': 'preparing'}
+    if 'workflow_run' in event:
+        meta['request_branch'] = source_pr['head']['ref']
     write_state(meta)
     if previous and previous.get('phase') != 'released':
         old_pr = api(f'pulls/{previous["pr"]}')
@@ -240,7 +294,7 @@ def main():
     args = parser.parse_args()
     if args.mode == 'prepare':
         meta = prepare()
-        if os.getenv('GITHUB_OUTPUT'):
+        if meta and os.getenv('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 for key in ('candidate', 'version', 'pr'):
                     output.write(f'{key}={meta[key]}\n')
