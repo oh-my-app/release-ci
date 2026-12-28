@@ -451,9 +451,19 @@ def verify_payload(meta, directory):
             if meta.get('version_scheme') == 'compact':
                 require(len({str(Path(m.name)) for m in members}) == len(members)
                         and all(m.isfile() or m.isdir() for m in members), 'Unsafe archive members')
-                for binary in ('omcli', 'omcli-lockscreen', 'omcli-sidecar'):
+                layout = os.getenv('OMCLI_PACKAGE_LAYOUT', 'three')
+                require(layout in ('three', 'single'), 'Unknown omcli package layout')
+                binaries = ('omcli', 'omcli-lockscreen', 'omcli-sidecar')
+                if layout == 'single':
+                    binaries = ('omcli',)
+                    entries = [m for m in members if Path(m.name).parts[1:2] == ('bin',)]
+                    require([m.name for m in entries if not (m.name == prefix + 'bin' and m.isdir())]
+                            == [prefix + 'bin/omcli'], 'Expected only bin/omcli')
+                for binary in binaries:
                     entry = archive.getmember(prefix + 'bin/' + binary)
                     require(entry.isfile() and entry.size and entry.mode & 0o111, 'Invalid executable')
+                    if layout == 'single':
+                        require(entry.mode & 0o100, 'Owner cannot execute omcli')
     return payload
 
 

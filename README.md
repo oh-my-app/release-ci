@@ -177,9 +177,14 @@ To opt into [compact versions](VERSIONING.md#compact-candidates), pin all steps
 to the same reviewed revision and set `VERSION_SCHEME=compact` on `prepare`.
 Pass its unchanged `metadata` as `RELEASE_JSON` to all later steps. `version`
 is `yyMMdd.x` for both products. Only the Apple plist receives a trailing `.0`.
-Use `20${version}.${GITHUB_RUN_NUMBER}` for the Sparkle build number. Validate
-the three compiled omcli entries on macOS and run the unpacked `bin/omcli
---version` with `OMCLI_USE_BUNDLED=1` and an isolated HOME.
+Use `20${version}.${GITHUB_RUN_NUMBER}` for the Sparkle build number.
+
+Compact omcli callers default to requiring all three compiled entries. To
+ship the single binary, set `OMCLI_PACKAGE_LAYOUT=single` consistently for
+package verification, Beta and promotion in the trusted workflow. The verifier
+requires exactly one nonempty, owner-executable regular file `bin/omcli` under
+`bin/`. It rejects extra entries, links and duplicate paths. The caller owns
+Mach-O and runtime checks. This setting has no effect on miniTools.
 
 ### Optional label requests and candidate checks
 

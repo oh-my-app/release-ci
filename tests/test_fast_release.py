@@ -141,6 +141,35 @@ class FastReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'tags'):
                 m.manifest(dict(meta, stable_tag='v261229.2'), root)
 
+    @patch.dict(os.environ, {'OMCLI_PACKAGE_LAYOUT': 'single'})
+    def test_single_binary_contract(self):
+        meta = dict(self.meta(), version_scheme='compact', version='261229.1',
+                    stable_tag='v261229.1', beta_tag='v261229.1-beta.10')
+        cli = ('bin/omcli', 0o755, b'binary', tarfile.REGTYPE)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def package(entries):
+                with tarfile.open(root/'omcli-261229.1.tar.gz', 'w:gz') as archive:
+                    for name, mode, data, kind in [('VERSION', 0o644, b'261229.1\n', tarfile.REGTYPE),
+                                                   ('bin', 0o755, b'', tarfile.DIRTYPE), *entries]:
+                        info = tarfile.TarInfo('omcli-261229.1/'+name)
+                        info.mode, info.size, info.type = mode, len(data), kind
+                        archive.addfile(info, io.BytesIO(data))
+                m.manifest(meta, root)
+            package([cli])
+            self.assertEqual(m.verify_payload(meta, root)['version'], '261229.1')
+            with patch.dict(os.environ, {'OMCLI_PACKAGE_LAYOUT': 'three'}), self.assertRaises(KeyError):
+                m.verify_payload(meta, root)
+            for entries in ([], [cli, cli], [('bin/omcli', 0o644, b'x', tarfile.REGTYPE)],
+                            [('bin/omcli', 0o755, b'', tarfile.REGTYPE)],
+                            [('bin/omcli', 0o755, b'', tarfile.SYMTYPE)],
+                            [cli, ('bin/sub', 0o755, b'', tarfile.DIRTYPE)],
+                            [cli, ('bin/omcli-sidecar', *cli[1:])],
+                            [cli, ('./bin/extra', *cli[1:])]):
+                with self.subTest(entries=entries), self.assertRaises(ValueError):
+                    package(entries)
+                    m.verify_payload(meta, root)
+
     def test_latest_candidate_guard(self):
         meta = self.meta()
         m.current(meta, meta)
