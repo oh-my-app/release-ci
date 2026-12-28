@@ -142,11 +142,15 @@ checks used by `.github/workflows/ci.yml` are:
 
 ```sh
 python3 -m unittest discover -s tests -v
-bash -n scripts/source_release.sh scripts/source_beta.sh scripts/promote_source_beta.sh
+bash -n scripts/source_release.sh
+bash -n scripts/source_beta.sh
+bash -n scripts/promote_source_beta.sh
 git diff --check
 ```
 
-These checks do not require publishing a product or creating a release tag.
+These checks run on Ubuntu without publishing a product or creating a release
+tag. New commits supersede earlier checks on the same PR. Product release
+workflows keep their caller-selected runners.
 
 ## Candidate-first automatic releases
 
