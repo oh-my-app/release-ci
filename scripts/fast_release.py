@@ -94,12 +94,12 @@ def current(meta, existing=None):
     return active
 
 
-def write_state(meta):
+def write_state(meta, path='.release-state.json'):
     ref = api('git/ref/heads/release-state', missing=True)
     parent = ref['object']['sha'] if ref else meta['base']
     tree = api(f'git/commits/{parent}')['tree']['sha']
     blob = api('git/blobs', 'POST', {'content': json.dumps(meta, sort_keys=True), 'encoding': 'utf-8'})['sha']
-    tree = api('git/trees', 'POST', {'base_tree': tree, 'tree': [{'path': '.release-state.json', 'mode': '100644', 'type': 'blob', 'sha': blob}]})['sha']
+    tree = api('git/trees', 'POST', {'base_tree': tree, 'tree': [{'path': path, 'mode': '100644', 'type': 'blob', 'sha': blob}]})['sha']
     commit = api('git/commits', 'POST', {'message': f'Release intent {meta["run_id"]}', 'tree': tree, 'parents': [parent]})['sha']
     if ref:
         api('git/refs/heads/release-state', 'PATCH', {'sha': commit, 'force': False})
@@ -111,6 +111,54 @@ def allocate_version(today, versions):
     pattern = re.compile(re.escape(today) + r'\.([1-9][0-9]*)$')
     used = [int(m[1]) for v in versions if (m := pattern.fullmatch(v))]
     return f'{today}.{max(used, default=0) + 1}'
+
+
+COMPACT = re.compile(r'([0-9]{6})\.([1-9][0-9]*)')
+RESERVATION = '.compact-reservation.json'
+
+
+def compact_serial(version):
+    match = COMPACT.fullmatch(version)
+    require(match, 'Expected yyMMdd.x with positive unpadded x')
+    datetime.strptime('20' + match[1], '%Y%m%d')
+    return int(match[2])
+
+
+def reserve_compact(previous, run_id, source, base, now):
+    # Separate file survives legacy state updates and failed PR creation.
+    raw = get_file(RESERVATION, 'release-state')
+    last = json.loads(raw) if raw else None
+    high = 0
+    if last:
+        high = compact_serial(last['version'])
+        require(run_id >= last['run_id'], 'Newer reservation exists')
+        if last['run_id'] == run_id:
+            require((source, base) == (last['source'], last['base']), 'Reservation changed')
+            return last['version']
+    if previous and COMPACT.fullmatch(previous['version']):
+        high = max(high, compact_serial(previous['version']))
+    # Include bare tags and Beta tags across all pages, regardless of date.
+    page = 1
+    while True:
+        tags = api(f'tags?per_page=100&page={page}')
+        for tag in tags:
+            match = re.fullmatch(r'v([0-9]{6}\.[1-9][0-9]*)(?:-beta\.[0-9]+)?', tag['name'])
+            if match:
+                high = max(high, compact_serial(match[1]))
+        if len(tags) < 100:
+            break
+        page += 1
+    version = f'{now:%y%m%d}.{high + 1}'
+    write_state(dict(version=version, run_id=run_id, source=source, base=base), RESERVATION)
+    return version
+
+
+def validate_identity(meta):
+    if meta.get('version_scheme') == 'compact':
+        compact_serial(meta['version'])
+        stable = 'v' + meta['version']
+        require(meta['stable_tag'] == stable and meta['beta_tag'] == f'{stable}-beta.{meta["run_id"]}',
+                'Inconsistent compact tags')
 
 
 def prepare():
@@ -146,16 +194,21 @@ def prepare():
         if 'workflow_run' in event and previous['source'] == source:
             print('Source already registered; retry the original run if needed')
             return None
-    releases = api('releases?per_page=100')
-    versions = [r['tag_name'].removeprefix('v').split('-beta.')[0] for r in releases]
-    if previous:
-        versions.append(previous['version'])
     product = os.environ['PRODUCT']
     version_file = 'VERSION' if product == 'omcli' else 'Support/Info.plist'
-    raw = get_file(version_file, default)
-    versions.append(raw.decode().strip() if product == 'omcli' else plistlib.loads(raw)['CFBundleShortVersionString'])
-    today = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y.%m.%d')
-    version = allocate_version(today, versions)
+    scheme = os.getenv('VERSION_SCHEME', 'calendar')
+    require(scheme in ('calendar', 'compact'), 'Unknown VERSION_SCHEME')
+    now = datetime.now(ZoneInfo('Asia/Shanghai'))
+    if scheme == 'compact':
+        version = reserve_compact(previous, run_id, source, base, now)
+    else:
+        releases = api('releases?per_page=100')
+        versions = [r['tag_name'].removeprefix('v').split('-beta.')[0] for r in releases]
+        if previous:
+            versions.append(previous['version'])
+        raw = get_file(version_file, default)
+        versions.append(raw.decode().strip() if product == 'omcli' else plistlib.loads(raw)['CFBundleShortVersionString'])
+        version = allocate_version(now.strftime('%Y.%m.%d'), versions)
     branch = f'release/auto-{run_id}'
     api('git/refs', 'POST', {'ref': f'refs/heads/{branch}', 'sha': base})
     # Merge the requested source into an isolated branch before testing; never alter the developer's branch.
@@ -167,7 +220,7 @@ def prepare():
         raw = (version + '\n').encode()
     else:
         plist = plistlib.loads(raw)
-        plist['CFBundleShortVersionString'] = version
+        plist['CFBundleShortVersionString'] = version + ('.0' if scheme == 'compact' else '')
         raw = plistlib.dumps(plist, sort_keys=False)
     message = f'Release {product} {version}'
     if os.getenv('CANDIDATE_SKIP_PR_CI') == '1':
@@ -180,6 +233,8 @@ def prepare():
     meta = {'product': product, 'version': version, 'source': source, 'source_pr': source_pr['number'] if source_pr else None, 'candidate': candidate, 'tree': tree, 'base': base, 'default': default, 'branch': branch, 'pr': pr['number'], 'run_id': run_id, 'beta_tag': f'v{version}-beta.{run_id}', 'stable_tag': f'v{version}', 'phase': 'preparing'}
     if 'workflow_run' in event:
         meta['request_branch'] = source_pr['head']['ref']
+    if scheme == 'compact':
+        meta['version_scheme'] = scheme
     write_state(meta)
     if previous and previous.get('phase') != 'released':
         old_pr = api(f'pulls/{previous["pr"]}')
@@ -190,6 +245,7 @@ def prepare():
 
 
 def manifest(meta, directory):
+    validate_identity(meta)
     name = f'omcli-{meta["version"]}.tar.gz' if meta['product'] == 'omcli' else f'miniTools-{meta["version"]}.zip'
     path = directory / name
     require(path.is_file(), f'Missing artifact {name}')
@@ -201,10 +257,14 @@ def manifest(meta, directory):
 
 
 def verify_payload(meta, directory):
+    validate_identity(meta)
     manifest_path = directory / 'release-manifest.json'
     payload = json.loads(manifest_path.read_text())
     for field in ('product', 'version', 'candidate', 'tree', 'run_id', 'beta_tag'):
         require(payload[field] == meta[field], f'Manifest mismatch: {field}')
+    if meta.get('version_scheme') == 'compact':
+        for field in ('version_scheme', 'stable_tag', 'source'):
+            require(payload.get(field) == meta[field], f'Manifest mismatch: {field}')
     name = f'omcli-{meta["version"]}.tar.gz' if meta['product'] == 'omcli' else f'miniTools-{meta["version"]}.zip'
     require(payload['asset'] == name, 'Unexpected artifact path')
     digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
@@ -218,6 +278,12 @@ def verify_payload(meta, directory):
             for member in members:
                 require(member.name.startswith(prefix) and '..' not in Path(member.name).parts and not member.issym() and not member.islnk(), 'Unsafe archive')
             require(archive.extractfile(prefix + 'VERSION').read().decode().strip() == meta['version'], 'Embedded version mismatch')
+            if meta.get('version_scheme') == 'compact':
+                require(len({str(Path(m.name)) for m in members}) == len(members)
+                        and all(m.isfile() or m.isdir() for m in members), 'Unsafe archive members')
+                for binary in ('omcli', 'omcli-lockscreen', 'omcli-sidecar'):
+                    entry = archive.getmember(prefix + 'bin/' + binary)
+                    require(entry.isfile() and entry.size and entry.mode & 0o111, 'Invalid executable')
     return payload
 
 

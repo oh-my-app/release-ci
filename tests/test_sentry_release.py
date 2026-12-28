@@ -88,6 +88,16 @@ class ReceiptTests(unittest.TestCase):
         s.sentry.assert_not_called()
         s.cli.assert_not_called()
 
+    def test_compact_apple_release(self):
+        self.active.update(product='miniTools', version_scheme='compact', version='261229.1',
+                           beta_tag='v261229.1-beta.41', stable_tag='v261229.1')
+        os.environ.update(RELEASE_JSON=json.dumps(self.active), SENTRY_RELEASE='app@261229.1.0+20261229.1.41')
+        self.test_two_stages_retries_and_late_beta()
+        for bad in ('app@261229.11', 'app@261229.1.1'):
+            os.environ['SENTRY_RELEASE'] = bad
+            with self.assertRaises(ValueError):
+                s.record('production')
+
     def test_changed_candidate_wrong_tree_and_missing_merge(self):
         for change in (dict(candidate='d'*40), dict(run_id=42), dict(tree='e'*40)):
             with patch.dict(self.active, change), self.assertRaises(ValueError):

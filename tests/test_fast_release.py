@@ -35,6 +35,47 @@ class FastReleaseTests(unittest.TestCase):
         self.assertEqual(m.allocate_version('2026.10.25', ['2026.10.24.9', '2026.10.25.2']), '2026.10.25.3')
         self.assertEqual(m.allocate_version('2026.10.25', []), '2026.10.25.1')
 
+    @patch.object(m, 'write_state')
+    @patch.object(m, 'get_file', return_value=None)
+    @patch.object(m, 'api')
+    def test_compact_reservation(self, api, read, write):
+        now = m.datetime(2026, 12, 29)
+        api.return_value = [{'name':'v2026.12.28.999'}]
+        self.assertEqual(m.reserve_compact(self.meta(), 11, 's', 'b', now), '261229.1')
+        read.return_value = json.dumps(write.call_args.args[0])
+        self.assertEqual(write.call_args.args[1], m.RESERVATION)
+        tomorrow = m.datetime(2026, 12, 30)
+        self.assertEqual(m.reserve_compact(None, 11, 's', 'b', tomorrow), '261229.1')
+        self.assertEqual(m.reserve_compact(None, 12, 's', 'b', tomorrow), '261230.2')
+        with self.assertRaises(ValueError):
+            m.reserve_compact(None, 10, 's', 'b', tomorrow)
+        api.side_effect = [[{'name':'v261225.4'}]*100, [{'name':'v261226.37-beta.123'}]]
+        self.assertEqual(m.reserve_compact({'version':'261228.35'}, 13, 's', 'b', tomorrow), '261230.38')
+        for bad in ('261229.0','261229.03','260229.1','20261229.1','261229.1.0'):
+            with self.assertRaises(ValueError):
+                m.compact_serial(bad)
+
+    def test_compact_package_and_tag_contract(self):
+        meta = dict(self.meta(), version_scheme='compact', version='261229.1',
+                    stable_tag='v261229.1', beta_tag='v261229.1-beta.10')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for mode in (0o755, 0o644):
+                with tarfile.open(root/'omcli-261229.1.tar.gz', 'w:gz') as archive:
+                    for name in ('VERSION','bin/omcli','bin/omcli-lockscreen','bin/omcli-sidecar'):
+                        info = tarfile.TarInfo('omcli-261229.1/'+name)
+                        data = b'261229.1\n' if name == 'VERSION' else b'binary'
+                        info.mode, info.size = mode, len(data)
+                        archive.addfile(info, io.BytesIO(data))
+                m.manifest(meta, root)
+                if mode == 0o755:
+                    self.assertEqual(m.verify_payload(meta, root)['version'], '261229.1')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'Invalid executable'):
+                        m.verify_payload(meta, root)
+            with self.assertRaisesRegex(ValueError, 'tags'):
+                m.manifest(dict(meta, stable_tag='v261229.2'), root)
+
     def test_latest_candidate_guard(self):
         meta = self.meta()
         m.current(meta, meta)
