@@ -1,14 +1,14 @@
 # brew-ci
 
-Shared, secret-free release automation for first-party `oh-my-brew` command-line
-projects. It owns the version contract, reproducible source packaging, and the
-reusable GitHub workflow used to create releases consumed by
-[`oh-my-brew/homebrew-tap`](https://github.com/oh-my-brew/homebrew-tap).
+`omcli` and `miniTools` use the candidate-first coordinator to publish directly
+through GitHub Releases. Each product owns its triggers, installer and update
+policy. This repository owns the version contract, reproducible source packaging
+and promotion of verified artifacts. Neither product depends on a tap update.
 
-Current release: `v2026.09.12.1`.
-
-The Homebrew tap remains a downstream consumer. Formula and Cask updates,
-livechecks, autobump, and `brew test-bot` stay in that repository.
+Pin the coordinator by reviewed full commit SHA. When upgrading, review the
+changes since the caller's current pin, update every checkout in that caller
+in one PR, and run its release regression tests. Keep the previous SHA for
+rollback. Existing candidates retain their original workflow and artifact identity.
 
 ## Choose an interface
 
@@ -40,8 +40,8 @@ commit used after `@` in the caller. This lets the workflow check out its helper
 scripts without using a moving branch. A new brew-ci release therefore has to
 be published before a product can pin and adopt these workflows.
 
-Beta Releases must be marked prerelease. GitHub `releases/latest`, Homebrew
-livecheck and normal stable updaters continue to see only stable Releases.
+Mark Beta Releases as prereleases so GitHub `releases/latest` and stable
+updaters continue to select stable Releases only.
 
 Maintenance starts with [AGENTS.md](AGENTS.md), this README and
 [VERSIONING.md](VERSIONING.md). This repository owns the shared release contracts.
