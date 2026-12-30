@@ -39,18 +39,10 @@ version, which makes upgrades ambiguous.
 
 ## Apple applications
 
-App Store/TestFlight application marketing versions use three components,
-`YYYY.MM.DD`; Git tags and published artifacts use `vYYYY.MM.DD.N`, with
-independent monotonic Apple build numbers. Direct-distributed miniTools retains
-its complete four-component `YYYY.MM.DD.N` display version and an independent
-Sparkle build identity as specified in its DISTRIBUTION.md. Do not apply the
-App Store display-version rule to all macOS applications.
-
-## Upstream-derived packages
-
-Repackaged upstream software may use `<upstream-version>.<revision>` when the
-upstream version is the primary compatibility signal. RustDeskX is the current
-exception. External Formulae retain their upstream version schemes.
+For compact product versions, follow the mapping above and the caller's
+release contract. For legacy calendar versions, App Store/TestFlight uses
+`YYYY.MM.DD` with independent monotonic build numbers. Historical miniTools
+releases use `YYYY.MM.DD.N` with an independent Sparkle build identity.
 
 ## Release invariants
 
@@ -60,7 +52,7 @@ exception. External Formulae retain their upstream version schemes.
   date, packages twice, and never creates tags or releases.
 - Tags and releases are never overwritten, renamed, or moved.
 - Assets use deterministic names containing the project and full version.
-- Homebrew consumes the exact published version and immutable asset checksum.
+- Direct installers consume the published version and verify the immutable asset checksum.
 - A corrected release receives a new version; an incorrect historical release
   remains as an audit record.
 
