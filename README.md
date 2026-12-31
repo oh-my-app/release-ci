@@ -37,8 +37,8 @@ Promotion never rebuilds or replaces an existing stable Release.
 
 Both reusable workflows require `automation-ref`, the same immutable brew-ci
 commit used after `@` in the caller. This lets the workflow check out its helper
-scripts without using a moving branch. A new brew-ci release therefore has to
-be published before a product can pin and adopt these workflows.
+scripts without using a moving branch. Adopt a reviewed, tested commit by updating
+both pins together. No separate brew-ci tag or Release is needed.
 
 Mark Beta Releases as prereleases so GitHub `releases/latest` and stable
 updaters continue to select stable Releases only.
@@ -132,8 +132,9 @@ changing only the caller's owner while keeping an old workflow SHA is not
 sufficient. Historical tags and releases remain unchanged, and rerunning
 historical workflows with the old repository name is not supported.
 
-The brew-ci repository’s own automation releases use annotated, signed `vYYYY.MM.DD.N` tags. Opt-in product tags follow the automatic coordinator contract below. Keep the
-workflow SHA and its independently pinned implementation action SHA immutable.
+The full commit SHA identifies the automation version. Preserve historical
+signed tags and Releases. Keep the workflow SHA and its independently pinned
+implementation action SHA immutable. Product tags follow the caller contract.
 
 ## Local maintenance checks
 

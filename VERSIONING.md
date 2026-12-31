@@ -1,4 +1,7 @@
-# Versioning policy
+# Product versioning policy
+
+These rules govern caller products and their version files. Consumers pin
+brew-ci itself by full commit SHA. Historical automation tags remain immutable.
 
 ## Compact candidates
 
