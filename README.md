@@ -69,7 +69,7 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: oh-my-infra/release-ci/.github/workflows/source-release.yml@COMMIT_SHA
+    uses: oh-my-app/release-ci/.github/workflows/source-release.yml@COMMIT_SHA
     with:
       runner: macos-15-intel
       project-name: example
@@ -111,7 +111,7 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: oh-my-infra/release-ci/.github/workflows/source-release.yml@COMMIT_SHA
+    uses: oh-my-app/release-ci/.github/workflows/source-release.yml@COMMIT_SHA
     with:
       publish: ${{ github.event_name == 'push' || inputs.publish == true }}
       # Supply the project inputs shown above.
@@ -125,7 +125,7 @@ itself be suitable for running without publishing.
 
 ## Migration and immutable references
 
-This repository is now `oh-my-infra/release-ci` (previously `oh-my-infra/brew-ci`). Update
+This repository is now `oh-my-app/release-ci` (previously `oh-my-infra/brew-ci`). Update
 callers to the new repository and the full commit SHA for this release. Old
 workflow versions contain the previous owner in their nested action reference;
 changing only the caller's owner while keeping an old workflow SHA is not

@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: [dependencies, ci]
+    # Keep the workflow SHA paired with the reviewed release of the shared code.
+    ignore:
+      - dependency-name: "oh-my-app/release-ci"
+    groups:
+      github-actions-updates:
+        patterns: ["*"]
