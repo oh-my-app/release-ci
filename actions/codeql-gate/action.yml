@@ -1,0 +1,13 @@
+name: Check CodeQL security severity
+description: Require valid CodeQL output with no high or critical security findings
+inputs:
+  results:
+    description: SARIF output directory provided by the CodeQL analyze step
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RESULTS: ${{ inputs.results }}
+      run: python3 -I "$GITHUB_ACTION_PATH/check.py" "$RESULTS"
