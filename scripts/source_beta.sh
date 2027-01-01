@@ -51,7 +51,7 @@ python3 "$script_dir/package_release.py" \
 (cd dist && shasum -a 256 "$asset" > "$asset.sha256")
 candidate_sha256="$(shasum -a 256 "dist/$asset" | awk '{ print $1 }')"
 
-repeat_dir="$(mktemp -d "${TMPDIR:-/tmp}/brew-ci-beta-reproducibility.XXXXXXXX")"
+repeat_dir="$(mktemp -d "${TMPDIR:-/tmp}/release-ci-beta-reproducibility.XXXXXXXX")"
 trap 'rm -rf -- "$repeat_dir"' EXIT
 python3 "$script_dir/package_release.py" \
   --name "$PROJECT_NAME" --version "$version" --output "$repeat_dir/$asset" "${paths[@]}"

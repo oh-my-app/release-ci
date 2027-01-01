@@ -1,4 +1,4 @@
-# brew-ci
+# release-ci
 
 `omcli` and `miniTools` use the candidate-first coordinator to publish directly
 through GitHub Releases. Each product owns its triggers, installer and update
@@ -35,10 +35,10 @@ archive and checksum, verifies their names, candidate checksum, approved
 digest, paths and embedded `VERSION`, then attaches those exact bytes to `vVERSION`.
 Promotion never rebuilds or replaces an existing stable Release.
 
-Both reusable workflows require `automation-ref`, the same immutable brew-ci
+Both reusable workflows require `automation-ref`, the same immutable release-ci
 commit used after `@` in the caller. This lets the workflow check out its helper
 scripts without using a moving branch. Adopt a reviewed, tested commit by updating
-both pins together. No separate brew-ci tag or Release is needed.
+both pins together. No separate release-ci tag or Release is needed.
 
 Mark Beta Releases as prereleases so GitHub `releases/latest` and stable
 updaters continue to select stable Releases only.
@@ -69,7 +69,7 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: oh-my-infra/brew-ci/.github/workflows/source-release.yml@COMMIT_SHA
+    uses: oh-my-infra/release-ci/.github/workflows/source-release.yml@COMMIT_SHA
     with:
       runner: macos-15-intel
       project-name: example
@@ -111,7 +111,7 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: oh-my-infra/brew-ci/.github/workflows/source-release.yml@COMMIT_SHA
+    uses: oh-my-infra/release-ci/.github/workflows/source-release.yml@COMMIT_SHA
     with:
       publish: ${{ github.event_name == 'push' || inputs.publish == true }}
       # Supply the project inputs shown above.
@@ -125,7 +125,7 @@ itself be suitable for running without publishing.
 
 ## Migration and immutable references
 
-This repository moved from `omzcj/release-ci` to `oh-my-infra/brew-ci`. Update
+This repository is now `oh-my-infra/release-ci` (previously `oh-my-infra/brew-ci`). Update
 callers to the new repository and the full commit SHA for this release. Old
 workflow versions contain the previous owner in their nested action reference;
 changing only the caller's owner while keeping an old workflow SHA is not
@@ -180,28 +180,26 @@ Pass its unchanged `metadata` as `RELEASE_JSON` to all later steps. `version`
 is `yyMMdd.x` for both products. Only the Apple plist receives a trailing `.0`.
 Use `20${version}.${GITHUB_RUN_NUMBER}` for the Sparkle build number.
 
-Compact omcli callers default to requiring all three compiled entries. To
-ship the single binary, set `OMCLI_PACKAGE_LAYOUT=single` consistently for
-package verification, Beta and promotion in the trusted workflow. The verifier
-requires exactly one nonempty, owner-executable regular file `bin/omcli` under
-`bin/`. It rejects extra entries, links and duplicate paths. The caller owns
-Mach-O and runtime checks. This setting has no effect on miniTools.
+### Product policy
 
-### Optional label requests and candidate checks
+New coordinator pins require `RELEASE_POLICY` in every job that prepares,
+verifies or publishes a package. Declare it as literal JSON in the trusted
+workflow. Do not load settings from a candidate, an artifact or an event input.
+Use an explicit repository identity, product name, version file and a regular
+expression that fully matches eligible source paths. For example,
 
-Use a read-only `.github/workflows/release-request.yml` named `Release request`
-for `pull_request` events (`labeled`, `synchronize`, `ready_for_review`).
-Run a no-op only for same-repository, ready development PRs targeting the default
-branch with `release` set. Never check out code or pass artifacts in this signal.
-Use `workflow_run` with `workflows: [Release request]` and `types: [completed]`
-on the trusted default-branch release workflow. Keep `workflow_dispatch`.
-Filter failed, fork and candidate signals before the publication lock.
+```yaml
+env:
+  RELEASE_POLICY: >-
+    {"repository":"example/demo","product":"demo","version_file":"VERSION",
+     "archive":"binary-tar","binaries":["demo"],"allowed_source":"cmd/[a-z]+[.]go"}
+```
 
-`fast_release.py prepare` checks the run identity, writer permission and the
-unique live PR matching the repository, branch, SHA, base, readiness and label.
-An ignored or duplicate signal produces no outputs. Gate all direct dependents
-on a nonempty `needs.prepare.outputs.candidate`. Removing the label or changing
-the source invalidates publication. Retry the original release run on failure.
+`binary-tar` checks the embedded version and the exact list of executable
+files under `bin/`. `sparkle-zip` updates the Apple plist and uploads both
+appcasts. Products own native validation and signing. Existing pins retain
+their old contracts. Migrate all coordinator and Sentry steps in one PR.
+The three source workflows remain independent of this setting.
 
 Set `CANDIDATE_SKIP_PR_CI=1` on `prepare` only when the caller runs **all**
 required checks on the exact candidate and reports required statuses itself.
@@ -210,13 +208,12 @@ approval requests from bot-created PRs. The squash title remains unchanged.
 Without this opt-in the original candidate message is preserved. Verify branch
 rules before opting in, since skipped checks may remain pending.
 
-### Protected miniTools requests
+### Protected requests
 
-For `oh-my-brew/miniTools` only, set `PROTECTED_RELEASE_REQUEST=1` alongside
-`VERSION_SCHEME=compact` in the trusted default-branch `beta.yml` prepare step.
+Set `PRODUCT`, `PROTECTED_RELEASE_REQUEST=1` and `VERSION_SCHEME=compact`
+in the trusted default-branch `beta.yml` prepare step.
 Use `pull_request_target` with **only** `types: [labeled]` and keep
-`workflow_dispatch` for exact same-repository branch heads. Other callers
-continue to use their existing triggers. Filter non-release labels, drafts,
+`workflow_dispatch` for exact same-repository branch heads. Filter non-release labels, drafts,
 forks, candidates and non-default bases before taking the publication lock.
 Prepare uses only the pinned coordinator and GitHub metadata.
 
@@ -226,9 +223,8 @@ unique live PR and requested head before allocating a candidate. It rechecks
 the source, label, writer and candidate before signing and publishing. Retry a
 registered request in its original run.
 
-For a source other than the default head, only regular non-executable Swift
-files under `Sources/` or `Tests/MiniToolsTests/` and Markdown at the root or
-in `docs/` may differ. Both the source and merged parent must pass the full
+For a source other than the default head, only non-executable regular files
+matching the product's `allowed_source` pattern may differ. Both the source and merged parent must pass the full
 tree comparison. Review and merge build inputs, dependencies and workflow
 changes first, then dispatch the default head. Run candidate tests on an
 isolated read-only runner without secrets. Report their result in a separate
@@ -237,7 +233,7 @@ launch candidate executables or consume artifacts supplied by a PR.
 
 ### Optional Sentry release tracking
 
-Pin the checkout of brew-ci to a reviewed full commit SHA. In the same serialized
+Pin the checkout of release-ci to a reviewed full commit SHA. In the same serialized
 publication jobs, after `fast_release.py beta` and `fast_release.py promote`
 respectively, run the matching command once.
 

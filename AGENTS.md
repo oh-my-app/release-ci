@@ -1,4 +1,4 @@
-# brew-ci maintenance
+# release-ci maintenance
 
 ## Read first
 
@@ -18,3 +18,8 @@
 - Relevant local checks are `python3 -m unittest discover -s tests -v`, `bash -n scripts/source_release.sh scripts/source_beta.sh scripts/promote_source_beta.sh`, and `git diff --check`; see `.github/workflows/ci.yml`.
 - Use temporary fixture repositories for tests, not real product releases. Respect explicit requests to skip CI/tests and report checks actually run.
 - Update `README.md` for workflow usage and `VERSIONING.md` for version policy; do not maintain a second policy in this file. Handoff includes the exact commit, compatibility impact, actual checks, and any separately authorized rollout still pending.
+
+## Delivery
+
+- Open a topic PR against current `main`. Check the exact head, required `test` and resolved discussions before squash merge. Verify the resulting main run before upgrading callers.
+- Retry only after checking the failed step and existing release state. Report the commit, checks, changed contract and rollback pin. Merging this repository does not publish a product.

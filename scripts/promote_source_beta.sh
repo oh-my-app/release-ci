@@ -52,7 +52,7 @@ git merge-base --is-ancestor "$candidate_sha" "$default_head" || {
 }
 
 asset="$PROJECT_NAME-$version.tar.gz"
-download_dir="$(mktemp -d "${TMPDIR:-/tmp}/brew-ci-promote.XXXXXXXX")"
+download_dir="$(mktemp -d "${TMPDIR:-/tmp}/release-ci-promote.XXXXXXXX")"
 trap 'rm -rf -- "$download_dir"' EXIT
 gh release download "$BETA_TAG" --dir "$download_dir" --pattern "$asset" --pattern "$asset.sha256"
 [[ -f "$download_dir/$asset" && -f "$download_dir/$asset.sha256" ]] || {

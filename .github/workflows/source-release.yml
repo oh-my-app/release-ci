@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
       - name: Validate, package, and release
-        uses: oh-my-infra/brew-ci/actions/source-release@0b11f5ae802de434bcfaa097f91c9790a810e056
+        uses: oh-my-infra/release-ci/actions/source-release@0b11f5ae802de434bcfaa097f91c9790a810e056
         with:
           publish: ${{ inputs.publish }}
           project-name: ${{ inputs.project-name }}
