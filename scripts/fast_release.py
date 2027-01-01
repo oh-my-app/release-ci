@@ -509,6 +509,29 @@ def publish_beta(meta, directory):
     print(f'BETA_READY {meta["beta_tag"]} {payload["sha256"]}')
 
 
+def published_assets(meta, merged_sha, digest):
+    """Verify both published tags and the GitHub digests of every promoted file."""
+    name = asset_name(meta)
+    files = [name, name + '.sha256', 'release-manifest.json']
+    if sparkle(meta['product']):
+        files.append('appcast.xml')
+    expected = None
+    for beta, tag, sha in ((True, meta['beta_tag'], meta['candidate']),
+                           (False, meta['stable_tag'], merged_sha)):
+        ref = api(f'git/ref/tags/{tag}')['object']
+        require(ref['type'] == 'commit' and ref['sha'] == sha, 'Unexpected published tag')
+        release = api(f'releases/tags/{tag}')
+        require(release['tag_name'] == tag and not release['draft'] and release['prerelease'] is beta,
+                'Unexpected release type')
+        assets = {a['name']: a.get('digest') for a in release['assets']
+                  if a['state'] == 'uploaded' and a['name'] in files}
+        require(assets.keys() == set(files) and assets[name] == 'sha256:' + digest
+                and all(re.fullmatch(r'sha256:[0-9a-f]{64}', d or '') for d in assets.values()),
+                'Missing or mismatched published file')
+        require(expected is None or assets == expected, 'Promoted files differ from Beta')
+        expected = assets
+
+
 def promote(meta, directory):
     current(meta)
     # Re-read exact candidate bytes from GitHub, never from a rebuild.
@@ -529,26 +552,35 @@ def promote(meta, directory):
         merged_sha = pr['merge_commit_sha']
     require(api(f'git/commits/{merged_sha}')['tree']['sha'] == meta['tree'], 'Merged tree differs from tested candidate')
     current(meta)
-    stable = api(f'releases/tags/{meta["stable_tag"]}', missing=True)
-    if stable:
-        require(any(a['name'] == payload['asset'] and a.get('digest') == 'sha256:' + payload['sha256'] for a in stable['assets']), 'Stable release has different bytes')
-        print('Stable release already published with the same bytes')
-        return
     tag = meta['stable_tag']
-    tag_ref = api(f'git/ref/tags/{tag}', missing=True)
-    if tag_ref is None:
-        current(meta)
-        api('git/refs', 'POST', {'ref': f'refs/tags/{tag}', 'sha': merged_sha})
+    stable = api(f'releases/tags/{tag}', missing=True)
+    if stable:
+        # A previous attempt may have published successfully before recording state.
+        published_assets(meta, merged_sha, payload['sha256'])
+        print('Stable release already published with the same bytes')
     else:
-        require(tag_ref['object']['type'] == 'commit' and tag_ref['object']['sha'] == merged_sha, 'Stable tag points to wrong commit')
-    current(meta)
-    files = [str(directory / payload['asset']), str(directory / (payload['asset'] + '.sha256')), str(directory / 'release-manifest.json')]
-    if sparkle(meta['product']):
-        files.append(str(directory / 'appcast.xml'))
-    run('gh', 'release', 'create', tag, *files, '--repo', os.environ['GITHUB_REPOSITORY'], '--verify-tag', '--latest', '--title', f'{meta["product"]} {meta["version"]}', '--notes', f'Automatically promoted from {meta["beta_tag"]}.\nCandidate: {meta["candidate"]}\nMerged commit: {merged_sha}\nSHA-256: {payload["sha256"]}\nSame artifact; no rebuild, re-signing or re-notarization.')
-    write_state(dict(meta, phase='released', merged=merged_sha, sha256=payload['sha256']))
+        tag_ref = api(f'git/ref/tags/{tag}', missing=True)
+        if tag_ref is None:
+            current(meta)
+            api('git/refs', 'POST', {'ref': f'refs/tags/{tag}', 'sha': merged_sha})
+        else:
+            require(tag_ref['object']['type'] == 'commit' and tag_ref['object']['sha'] == merged_sha, 'Stable tag points to wrong commit')
+        current(meta)
+        files = [str(directory / payload['asset']), str(directory / (payload['asset'] + '.sha256')), str(directory / 'release-manifest.json')]
+        if sparkle(meta['product']):
+            files.append(str(directory / 'appcast.xml'))
+        run('gh', 'release', 'create', tag, *files, '--repo', os.environ['GITHUB_REPOSITORY'], '--verify-tag', '--latest', '--title', f'{meta["product"]} {meta["version"]}', '--notes', f'Automatically promoted from {meta["beta_tag"]}.\nCandidate: {meta["candidate"]}\nMerged commit: {merged_sha}\nSHA-256: {payload["sha256"]}\nSame artifact; no rebuild, re-signing or re-notarization.')
+    active = current(meta)
+    if active['phase'] == 'released':
+        require(active['merged'] == merged_sha and active['sha256'] == payload['sha256'],
+                'Conflicting release state')
+    else:
+        write_state(dict(meta, phase='released', merged=merged_sha, sha256=payload['sha256']))
     if meta.get('source_pr'):
-        api(f'pulls/{meta["source_pr"]}', 'PATCH', {'state': 'closed'})
+        source = api(f'pulls/{meta["source_pr"]}')
+        require(source['head']['sha'] == meta['source'], 'Source PR changed after promotion')
+        if source['state'] == 'open':
+            api(f'pulls/{meta["source_pr"]}', 'PATCH', {'state': 'closed'})
     print(f'RELEASED {tag} {payload["sha256"]}')
 
 

@@ -180,6 +180,35 @@ Pass its unchanged `metadata` as `RELEASE_JSON` to all later steps. `version`
 is `yyMMdd.x` for both products. Only the Apple plist receives a trailing `.0`.
 Use `20${version}.${GITHUB_RUN_NUMBER}` for the Sparkle build number.
 
+### Verify a published compact release
+
+Protect exactly `refs/heads/release-state` against deletion and non-fast-forward
+updates. Allow fast-forward writes so the coordinator can append reservations.
+Keep the same publication lock through promotion, any production Sentry step
+and the final verification step. Grant the trusted promotion job `statuses: write`
+in addition to `contents: write` and `pull-requests: write`. It runs the pinned
+coordinator with the original `RELEASE_JSON`, `RELEASE_POLICY` and `GH_TOKEN`.
+Pass the required candidate test status name for the product.
+
+```sh
+python3 .release-automation/scripts/verify_release.py --test-context test --apply
+```
+
+The verifier checks both candidate statuses against this run, the merged bot PR,
+the squash parent and tree, both tags and the uploaded file digests. It adds a
+separate `Release verification` status on the final merge and a job summary.
+Only the matching `release/auto-<run_id>` head can be removed. The server checks
+its expected commit during deletion. A missing branch is fine. A moved branch,
+newer reservation or incomplete evidence stops cleanup. Retry the original failed
+job after checking the evidence. Promotion can resume after publishing the stable
+files without overwriting them or allocating a new version.
+
+Omit `--apply` for read-only verification. Outside Actions, add `--backfill` and
+use the current released metadata and original policy with read access to the
+successful run. Inspect the result before adding `--apply` to record a clearly
+marked backfill and remove the matching ref. Do this while publication is idle.
+Neither mode reruns builds, creates releases or changes required CI statuses.
+
 ### Product policy
 
 New coordinator pins require `RELEASE_POLICY` in every job that prepares,
