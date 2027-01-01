@@ -14,7 +14,7 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 
-CLI = dict(product='omcli', repository='oh-my-brew/omcli', archive='binary-tar', version_file='VERSION',
+CLI = dict(product='omcli', repository='oh-my-app/omcli', archive='binary-tar', version_file='VERSION',
            binaries=['omcli', 'omcli-lockscreen', 'omcli-sidecar'])
 
 
@@ -231,7 +231,7 @@ class FastReleaseTests(unittest.TestCase):
         run.assert_not_called()
 
     @patch.object(m,'api')
-    @patch.dict(os.environ,{'GITHUB_REPOSITORY':'oh-my-brew/omcli','GITHUB_ACTOR':'untrusted'})
+    @patch.dict(os.environ,{'GITHUB_REPOSITORY':'oh-my-app/omcli','GITHUB_ACTOR':'untrusted'})
     def test_nonwriter_cannot_prepare(self,api):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)/'event.json';p.write_text('{}')
@@ -241,7 +241,7 @@ class FastReleaseTests(unittest.TestCase):
         self.assertEqual(api.call_count,2)
 
     @patch.object(m,'api')
-    @patch.dict(os.environ,{'GITHUB_REPOSITORY':'oh-my-brew/omcli','GITHUB_ACTOR':'writer'})
+    @patch.dict(os.environ,{'GITHUB_REPOSITORY':'oh-my-app/omcli','GITHUB_ACTOR':'writer'})
     def test_fork_cannot_access_signing_pipeline(self,api):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)/'event.json';p.write_text(json.dumps({'pull_request':{'head':{'repo':{'full_name':'other/fork'}}}}))
@@ -298,7 +298,7 @@ class FastReleaseTests(unittest.TestCase):
     @patch.object(m, 'get_file', return_value=b'2026.10.21.1\n')
     @patch.object(m, 'state', return_value=None)
     @patch.object(m, 'api')
-    @patch.dict(os.environ, {'GITHUB_REPOSITORY':'oh-my-brew/omcli','GITHUB_ACTOR':'writer','GITHUB_RUN_ID':'100','PRODUCT':'omcli'})
+    @patch.dict(os.environ, {'GITHUB_REPOSITORY':'oh-my-app/omcli','GITHUB_ACTOR':'writer','GITHUB_RUN_ID':'100','PRODUCT':'omcli'})
     def test_prepare_creates_independent_pr_without_rewriting_source(self, api, state, get_file, write_state):
         source='a'*40; candidate='b'*40
         responses=[{'default_branch':'main'},{'permission':'write'},{'object':{'sha':'c'*40}},

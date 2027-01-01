@@ -8,7 +8,7 @@ from unittest.mock import patch
 from scripts import fast_release as release
 
 
-REPO = 'oh-my-brew/miniTools'
+REPO = 'oh-my-app/miniTools'
 BASE, HEAD, CANDIDATE = ('a' * 40, 'b' * 40, 'c' * 40)
 APPLE = dict(repository=REPO, product='miniTools', archive='sparkle-zip', version_file='Support/Info.plist',
              allowed_source=r'(?:Sources|Tests/MiniToolsTests)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_+]+[.]swift|(?:docs/)?[A-Za-z0-9_-]+[.]md')
