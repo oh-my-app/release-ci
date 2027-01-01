@@ -10,10 +10,12 @@ from scripts import fast_release as release
 
 REPO = 'oh-my-brew/miniTools'
 BASE, HEAD, CANDIDATE = ('a' * 40, 'b' * 40, 'c' * 40)
-ENV = dict(GITHUB_REPOSITORY=REPO, PRODUCT='miniTools', VERSION_SCHEME='compact',
+APPLE = dict(repository=REPO, product='miniTools', archive='sparkle-zip', version_file='Support/Info.plist',
+             allowed_source=r'(?:Sources|Tests/MiniToolsTests)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_+]+[.]swift|(?:docs/)?[A-Za-z0-9_-]+[.]md')
+ENV = dict(RELEASE_POLICY=json.dumps(APPLE), GITHUB_REPOSITORY=REPO, PRODUCT='miniTools', VERSION_SCHEME='compact',
            PROTECTED_RELEASE_REQUEST='1', GITHUB_EVENT_NAME='pull_request_target',
-           GITHUB_REF='refs/heads/master', GITHUB_ACTOR='writer', GITHUB_RUN_ID='20',
-           GITHUB_WORKFLOW_REF=REPO + '/.github/workflows/beta.yml@refs/heads/master',
+           GITHUB_REF='refs/heads/main', GITHUB_ACTOR='writer', GITHUB_RUN_ID='20',
+           GITHUB_WORKFLOW_REF=REPO + '/.github/workflows/beta.yml@refs/heads/main',
            GITHUB_WORKFLOW_SHA=BASE, GITHUB_SHA=BASE, GITHUB_EVENT_PATH='fixture')
 
 
@@ -22,20 +24,20 @@ class ProtectedRequestTests(unittest.TestCase):
     def setUp(self):
         repo = dict(full_name=REPO)
         self.pr = dict(number=7, state='open', draft=False, labels=[dict(name='release')],
-                       base=dict(repo=repo, ref='master', sha=BASE),
+                       base=dict(repo=repo, ref='main', sha=BASE),
                        head=dict(repo=repo, ref='topic/a&b', sha=HEAD))
         self.event = dict(repository=repo, sender=dict(login='writer'), action='labeled',
                           label=dict(name='release'), number=7, pull_request=self.pr)
         self.candidate = dict(self.pr, number=8, merged=False,
                               head=dict(repo=repo, ref='release/auto-20', sha=CANDIDATE))
         self.meta = dict(source=HEAD, source_pr=7, request_actor='writer', request_branch='topic/a&b',
-                         base=BASE, default='master', run_id=20, tree='tested', candidate=CANDIDATE,
+                         base=BASE, default='main', run_id=20, tree='tested', candidate=CANDIDATE,
                          branch='release/auto-20', pr=8, phase='preparing')
 
     @patch.object(release, 'api')
     def test_only_explicit_writer_label_in_pinned_context(self, api):
         api.return_value = [self.pr]
-        self.assertEqual(release.protected_request(self.event, 'master'), self.pr)
+        self.assertEqual(release.protected_request(self.event, 'main'), self.pr)
         self.assertIn('topic%2Fa%26b', api.call_args.args[0])
         api.reset_mock()
         for key, value in (('GITHUB_REF', 'refs/heads/topic'), ('GITHUB_WORKFLOW_REF', 'other'),
@@ -43,11 +45,11 @@ class ProtectedRequestTests(unittest.TestCase):
                            ('PRODUCT', 'omcli'), ('VERSION_SCHEME', 'calendar'),
                            ('GITHUB_EVENT_NAME', 'workflow_run'), ('GITHUB_EVENT_NAME', 'pull_request')):
             with self.subTest(key=key), patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
-                release.protected_request(self.event, 'master')
+                release.protected_request(self.event, 'main')
         for change in (dict(action='synchronize'), dict(action='ready_for_review'),
                        dict(label=dict(name='other')), dict(repository=dict(full_name='other/fork'))):
             with self.assertRaises(ValueError):
-                release.protected_request(dict(self.event, **change), 'master')
+                release.protected_request(dict(self.event, **change), 'main')
         api.assert_not_called()
 
     @patch.object(release, 'api')
@@ -59,17 +61,17 @@ class ProtectedRequestTests(unittest.TestCase):
                            dict(ref='release/auto-9'), dict(ref='other'), dict(sha='d'*40)))):
             changed = dict(self.pr, **change)
             api.return_value = [self.pr]
-            self.assertIsNone(release.protected_request(dict(self.event, pull_request=changed), 'master'))
+            self.assertIsNone(release.protected_request(dict(self.event, pull_request=changed), 'main'))
             api.return_value = [changed]
-            self.assertIsNone(release.protected_request(self.event, 'master'))
+            self.assertIsNone(release.protected_request(self.event, 'main'))
         for matches in ([], [self.pr, self.pr]):
             api.return_value = matches
-            self.assertIsNone(release.protected_request(self.event, 'master'))
+            self.assertIsNone(release.protected_request(self.event, 'main'))
 
     @patch.object(release, 'reserve_compact')
     @patch.object(release, 'api')
     def test_reject_before_reserving(self, api, reserve):
-        reads = [dict(default_branch='master'), dict(permission='write'), [self.pr],
+        reads = [dict(default_branch='main'), dict(permission='write'), [self.pr],
                  dict(object=dict(sha=BASE))]
         with patch.object(release.Path, 'read_text', return_value=json.dumps(self.event)), \
                 patch.object(release, 'state', return_value=None) as state:
@@ -136,7 +138,7 @@ class ProtectedRequestTests(unittest.TestCase):
         dispatch = dict(repository=self.event['repository'], sender=self.event['sender'],
                         inputs=dict(source_ref=HEAD))
         for name, event in (('pull_request_target', self.event), ('workflow_dispatch', dispatch)):
-            reads = [dict(default_branch='master'), dict(permission='write')]
+            reads = [dict(default_branch='main'), dict(permission='write')]
             if name == 'pull_request_target':
                 reads.append([self.pr])
             reads.append(dict(object=dict(sha=BASE)))
@@ -161,3 +163,20 @@ class ProtectedRequestTests(unittest.TestCase):
                 else:
                     self.assertIsNone(result['source_pr'])
                     self.assertNotIn('request_actor', result)
+
+    @patch.object(release, 'api')
+    def test_new_caller_must_match_policy_and_explicit_head(self, api):
+        repo = 'example/demo'
+        policy = dict(repository=repo, product='demo', version_file='VERSION', archive='binary-tar',
+                      allowed_source=r'cmd/[a-z]+[.]go', binaries=['demo'])
+        with patch.dict(os.environ, GITHUB_REPOSITORY=repo, PRODUCT='demo', RELEASE_POLICY=json.dumps(policy),
+                        GITHUB_WORKFLOW_REF=repo + '/.github/workflows/beta.yml@refs/heads/main'):
+            self.event['repository']['full_name'] = repo
+            api.return_value = [self.pr]
+            self.assertEqual(release.protected_request(self.event, 'main'), self.pr)
+            with self.assertRaises(ValueError):
+                release.protected_request(dict(self.event, action='synchronize'), 'main')
+            self.assertEqual(release.asset_name(dict(product='demo', version='270101.1')), 'demo-270101.1.tar.gz')
+            for change in (dict(repository='other/repo'), dict(version_file='../VERSION'), dict(archive='custom')):
+                with patch.dict(os.environ, RELEASE_POLICY=json.dumps(dict(policy, **change))), self.assertRaises(ValueError):
+                    release.policy('demo')

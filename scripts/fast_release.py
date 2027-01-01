@@ -45,6 +45,27 @@ def state():
     return json.loads(raw) if raw else None
 
 
+def policy(product):
+    """Use only settings from the trusted workflow. Never read PR configuration."""
+    settings = json.loads(os.environ['RELEASE_POLICY'])
+    require(settings['repository'] == os.environ['GITHUB_REPOSITORY'] and
+            settings['product'] == product and re.fullmatch(r'[A-Za-z0-9_-]+', product),
+            'Unexpected product or repository')
+    require(settings['archive'] in ('sparkle-zip', 'binary-tar') and
+            re.fullmatch(r'(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:[.]plist)?', settings['version_file']),
+            'Invalid archive or version file')
+    return settings
+
+
+def sparkle(product):
+    return policy(product)['archive'] == 'sparkle-zip'
+
+
+def asset_name(meta):
+    extension = 'zip' if sparkle(meta['product']) else 'tar.gz'
+    return f'{meta["product"]}-{meta["version"]}.{extension}'
+
+
 def eligible(pr, default, sha, branch):
     repo = os.environ['GITHUB_REPOSITORY']
     return (pr['state'] == 'open' and not pr['draft']
@@ -90,8 +111,8 @@ def protected_request(event, default):
     """Only the writer's explicit release label authorizes this PR head."""
     repo = os.environ['GITHUB_REPOSITORY']
     ref = f'refs/heads/{default}'
-    require(repo == 'oh-my-brew/miniTools' and os.environ['PRODUCT'] == 'miniTools'
-            and os.environ['VERSION_SCHEME'] == 'compact'
+    policy(os.environ['PRODUCT'])
+    require(os.environ['VERSION_SCHEME'] == 'compact'
             and os.environ['GITHUB_REF'] == ref
             and os.environ['GITHUB_WORKFLOW_REF'] == f'{repo}/.github/workflows/beta.yml@{ref}'
             and event['repository']['full_name'] == repo
@@ -113,7 +134,9 @@ def protected_request(event, default):
 
 
 def check_build_inputs(base, source):
-    """Compare complete Git trees, including modes, before running a privileged Apple build."""
+    """Compare complete Git trees, including modes, before running a privileged build."""
+    allowed = re.compile(policy(os.environ['PRODUCT'])['allowed_source'])
+
     def inputs(commit):
         tree = api(f'git/trees/{commit}?recursive=1')
         require(tree['truncated'] is False and tree['tree'], 'Incomplete release tree')
@@ -123,8 +146,7 @@ def check_build_inputs(base, source):
             if entry['type'] == 'tree':
                 continue
             if (entry['type'] == 'blob' and entry['mode'] == '100644'
-                    and re.fullmatch(r'(?:Sources|Tests/MiniToolsTests)/(?:[A-Za-z0-9_]+/)*'
-                                     r'[A-Za-z0-9_+]+\.swift|(?:docs/)?[A-Za-z0-9_-]+\.md', path)):
+                    and allowed.fullmatch(path)):
                 continue
             result[path] = entry['mode'], entry['type'], entry['sha']
         return result
@@ -312,8 +334,7 @@ def prepare():
     actor = os.environ['GITHUB_ACTOR']
     check_writer(actor)
     protected = os.getenv('PROTECTED_RELEASE_REQUEST') == '1'
-    if (os.environ.get('GITHUB_REPOSITORY') == 'oh-my-brew/miniTools'
-            and os.getenv('GITHUB_EVENT_NAME') == 'pull_request_target'):
+    if os.getenv('GITHUB_EVENT_NAME') == 'pull_request_target' or os.getenv('VERSION_SCHEME') == 'compact':
         require(protected, 'Protected release request must be enabled')
     if protected:
         source_pr = protected_request(event, default)
@@ -352,7 +373,7 @@ def prepare():
         if source_pr:
             require(event['pull_request']['base']['sha'] == base, 'Release request base changed')
     product = os.environ['PRODUCT']
-    version_file = 'VERSION' if product == 'omcli' else 'Support/Info.plist'
+    version_file = policy(product)['version_file']
     scheme = os.getenv('VERSION_SCHEME', 'calendar')
     require(scheme in ('calendar', 'compact'), 'Unknown VERSION_SCHEME')
     now = datetime.now(ZoneInfo('Asia/Shanghai'))
@@ -371,14 +392,14 @@ def prepare():
         if previous:
             versions.append(previous['version'])
         raw = get_file(version_file, default)
-        versions.append(raw.decode().strip() if product == 'omcli' else plistlib.loads(raw)['CFBundleShortVersionString'])
+        versions.append(raw.decode().strip() if not sparkle(product) else plistlib.loads(raw)['CFBundleShortVersionString'])
         version = allocate_version(now.strftime('%Y.%m.%d'), versions)
         api('git/refs', 'POST', {'ref': f'refs/heads/{branch}', 'sha': base})
         api('merges', 'POST', {'base': branch, 'head': source, 'commit_message': f'Prepare source {source} for release'})
         parent = api(f'git/ref/heads/{branch}')['object']['sha']
     old = api(f'contents/{version_file}?ref={parent}')
     raw = base64.b64decode(old['content'])
-    if product == 'omcli':
+    if not sparkle(product):
         raw = (version + '\n').encode()
     else:
         plist = plistlib.loads(raw)
@@ -415,7 +436,7 @@ def prepare():
 
 def manifest(meta, directory):
     validate_identity(meta)
-    name = f'omcli-{meta["version"]}.tar.gz' if meta['product'] == 'omcli' else f'miniTools-{meta["version"]}.zip'
+    name = asset_name(meta)
     path = directory / name
     require(path.is_file(), f'Missing artifact {name}')
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -435,35 +456,32 @@ def verify_payload(meta, directory):
     if meta.get('version_scheme') == 'compact':
         for field in ('version_scheme', 'stable_tag', 'source'):
             require(payload.get(field) == meta[field], f'Manifest mismatch: {field}')
-    name = f'omcli-{meta["version"]}.tar.gz' if meta['product'] == 'omcli' else f'miniTools-{meta["version"]}.zip'
+    name = asset_name(meta)
     require(payload['asset'] == name, 'Unexpected artifact path')
     digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
     require(digest == payload['sha256'], 'Artifact SHA mismatch')
     require((directory / (name + '.sha256')).read_text().split() == [digest, name], 'Checksum mismatch')
-    if meta['product'] == 'omcli':
-        prefix = f'omcli-{meta["version"]}/'
+    if not sparkle(meta['product']):
+        product = meta["product"]
+        prefix = f'{product}-{meta["version"]}/'
         with tarfile.open(directory / name) as archive:
             members = archive.getmembers()
             require(members, 'Empty archive')
             for member in members:
                 require(member.name.startswith(prefix) and '..' not in Path(member.name).parts and not member.issym() and not member.islnk(), 'Unsafe archive')
-            require(archive.extractfile(prefix + 'VERSION').read().decode().strip() == meta['version'], 'Embedded version mismatch')
+            require(archive.extractfile(prefix + policy(product)['version_file']).read().decode().strip() == meta['version'], 'Embedded version mismatch')
             if meta.get('version_scheme') == 'compact':
                 require(len({str(Path(m.name)) for m in members}) == len(members)
                         and all(m.isfile() or m.isdir() for m in members), 'Unsafe archive members')
-                layout = os.getenv('OMCLI_PACKAGE_LAYOUT', 'three')
-                require(layout in ('three', 'single'), 'Unknown omcli package layout')
-                binaries = ('omcli', 'omcli-lockscreen', 'omcli-sidecar')
-                if layout == 'single':
-                    binaries = ('omcli',)
-                    entries = [m for m in members if Path(m.name).parts[1:2] == ('bin',)]
-                    require([m.name for m in entries if not (m.name == prefix + 'bin' and m.isdir())]
-                            == [prefix + 'bin/omcli'], 'Expected only bin/omcli')
+                binaries = policy(product)['binaries']
+                require(isinstance(binaries, list) and binaries and
+                        all(re.fullmatch('[A-Za-z0-9_-]+', name) for name in binaries), 'Invalid binary list')
+                entries = [m for m in members if Path(m.name).parts[1:2] == ('bin',)]
+                require(sorted(m.name for m in entries if not (m.name == prefix + 'bin' and m.isdir()))
+                        == sorted(prefix + 'bin/' + binary for binary in binaries), 'Unexpected bin entries')
                 for binary in binaries:
                     entry = archive.getmember(prefix + 'bin/' + binary)
-                    require(entry.isfile() and entry.size and entry.mode & 0o111, 'Invalid executable')
-                    if layout == 'single':
-                        require(entry.mode & 0o100, 'Owner cannot execute omcli')
+                    require(entry.isfile() and entry.size and entry.mode & 0o100, 'Invalid executable')
     return payload
 
 
@@ -477,15 +495,15 @@ def publish_beta(meta, directory):
         require(assets.get(payload['asset'], {}).get('digest') == 'sha256:' + payload['sha256'], 'Refusing to replace candidate bytes')
     else:
         files = [str(directory / payload['asset']), str(directory / (payload['asset'] + '.sha256')), str(directory / 'release-manifest.json')]
-        if meta['product'] == 'miniTools':
+        if sparkle(meta['product']):
             files += [str(directory / 'appcast-beta.xml'), str(directory / 'appcast.xml')]
         current(meta)
         run('gh', 'release', 'create', meta['beta_tag'], *files, '--repo', os.environ['GITHUB_REPOSITORY'], '--target', meta['candidate'], '--prerelease', '--latest=false', '--title', f'{meta["product"]} {meta["version"]} Beta', '--notes', f'Candidate commit: {meta["candidate"]}\nSHA-256: {payload["sha256"]}\nCI runs in parallel; promotion is automatic after checks pass.')
-    if meta['product'] == 'miniTools':
+    if sparkle(meta['product']):
         current(meta)
         feed = api('releases/tags/beta', missing=True)
         if feed is None:
-            run('gh', 'release', 'create', 'beta', str(directory / 'appcast-beta.xml'), '--repo', os.environ['GITHUB_REPOSITORY'], '--target', meta['candidate'], '--prerelease', '--latest=false', '--title', 'miniTools Beta Update Feed')
+            run('gh', 'release', 'create', 'beta', str(directory / 'appcast-beta.xml'), '--repo', os.environ['GITHUB_REPOSITORY'], '--target', meta['candidate'], '--prerelease', '--latest=false', '--title', f'{meta["product"]} Beta Update Feed')
         else:
             run('gh', 'release', 'upload', 'beta', str(directory / 'appcast-beta.xml'), '--repo', os.environ['GITHUB_REPOSITORY'], '--clobber')
     print(f'BETA_READY {meta["beta_tag"]} {payload["sha256"]}')
@@ -525,7 +543,7 @@ def promote(meta, directory):
         require(tag_ref['object']['type'] == 'commit' and tag_ref['object']['sha'] == merged_sha, 'Stable tag points to wrong commit')
     current(meta)
     files = [str(directory / payload['asset']), str(directory / (payload['asset'] + '.sha256')), str(directory / 'release-manifest.json')]
-    if meta['product'] == 'miniTools':
+    if sparkle(meta['product']):
         files.append(str(directory / 'appcast.xml'))
     run('gh', 'release', 'create', tag, *files, '--repo', os.environ['GITHUB_REPOSITORY'], '--verify-tag', '--latest', '--title', f'{meta["product"]} {meta["version"]}', '--notes', f'Automatically promoted from {meta["beta_tag"]}.\nCandidate: {meta["candidate"]}\nMerged commit: {merged_sha}\nSHA-256: {payload["sha256"]}\nSame artifact; no rebuild, re-signing or re-notarization.')
     write_state(dict(meta, phase='released', merged=merged_sha, sha256=payload['sha256']))

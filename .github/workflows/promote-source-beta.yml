@@ -11,7 +11,7 @@ on:
         value: ${{ jobs.promote.outputs.sha256 }}
     inputs:
       automation-ref:
-        description: Immutable brew-ci commit containing this workflow and its scripts
+        description: Immutable release-ci commit containing this workflow and its scripts
         required: true
         type: string
       beta-tag:
@@ -53,7 +53,7 @@ jobs:
       - name: Check out release automation
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          repository: oh-my-infra/brew-ci
+          repository: oh-my-infra/release-ci
           ref: ${{ inputs.automation-ref }}
           path: automation
       - name: Verify and promote the approved candidate assets

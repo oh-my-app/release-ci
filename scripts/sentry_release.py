@@ -81,7 +81,7 @@ def record(stage):
     coordinator.validate_identity(meta)
     org, project, version, repo = (os.environ[key] for key in
                                    ('SENTRY_ORG', 'SENTRY_PROJECT', 'SENTRY_RELEASE', 'GITHUB_REPOSITORY'))
-    suffix = r'(?:\.0)?' if meta.get('version_scheme') == 'compact' and meta['product'] == 'miniTools' else ''
+    suffix = r'(?:\.0)?' if meta.get('version_scheme') == 'compact' and coordinator.sparkle(meta['product']) else ''
     check(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+@-]*', version)
           and re.search(r'(?<![0-9.])' + re.escape(meta['version']) + suffix + r'(?![0-9.])', version),
           'Sentry release must include the product version')

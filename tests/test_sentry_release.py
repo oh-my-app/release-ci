@@ -89,6 +89,8 @@ class ReceiptTests(unittest.TestCase):
         s.cli.assert_not_called()
 
     def test_compact_apple_release(self):
+        os.environ['RELEASE_POLICY'] = json.dumps(dict(repository=self.repo, product='miniTools',
+                                                       archive='sparkle-zip', version_file='Info.plist'))
         self.active.update(product='miniTools', version_scheme='compact', version='261229.1',
                            beta_tag='v261229.1-beta.41', stable_tag='v261229.1')
         os.environ.update(RELEASE_JSON=json.dumps(self.active), SENTRY_RELEASE='app@261229.1.0+20261229.1.41')

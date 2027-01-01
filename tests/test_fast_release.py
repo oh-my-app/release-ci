@@ -14,7 +14,11 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 
-@patch.dict(os.environ, {'GITHUB_REPOSITORY':'oh-my-brew/omcli'})
+CLI = dict(product='omcli', repository='oh-my-brew/omcli', archive='binary-tar', version_file='VERSION',
+           binaries=['omcli', 'omcli-lockscreen', 'omcli-sidecar'])
+
+
+@patch.dict(os.environ, {'GITHUB_REPOSITORY': CLI['repository'], 'RELEASE_POLICY': json.dumps(CLI)})
 class FastReleaseTests(unittest.TestCase):
     def meta(self):
         return {'product': 'omcli', 'version': '2026.10.25.1', 'candidate': 'a'*40, 'tree': 'b'*40,
@@ -141,7 +145,7 @@ class FastReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'tags'):
                 m.manifest(dict(meta, stable_tag='v261229.2'), root)
 
-    @patch.dict(os.environ, {'OMCLI_PACKAGE_LAYOUT': 'single'})
+    @patch.dict(os.environ, {'RELEASE_POLICY': json.dumps(dict(CLI, binaries=['omcli']))})
     def test_single_binary_contract(self):
         meta = dict(self.meta(), version_scheme='compact', version='261229.1',
                     stable_tag='v261229.1', beta_tag='v261229.1-beta.10')
@@ -158,7 +162,7 @@ class FastReleaseTests(unittest.TestCase):
                 m.manifest(meta, root)
             package([cli])
             self.assertEqual(m.verify_payload(meta, root)['version'], '261229.1')
-            with patch.dict(os.environ, {'OMCLI_PACKAGE_LAYOUT': 'three'}), self.assertRaises(KeyError):
+            with patch.dict(os.environ, {'RELEASE_POLICY': json.dumps(CLI)}), self.assertRaises(ValueError):
                 m.verify_payload(meta, root)
             for entries in ([], [cli, cli], [('bin/omcli', 0o644, b'x', tarfile.REGTYPE)],
                             [('bin/omcli', 0o755, b'', tarfile.REGTYPE)],
