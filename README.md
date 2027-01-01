@@ -256,3 +256,13 @@ existing deploys by release and environment. The publication lock serializes
 the read and create steps. A failed verification exits nonzero and is safe to
 retry in the same run. The helper never publishes or modifies GitHub assets,
 tags or PRs. Existing callers are unchanged until they opt in.
+
+## CodeQL security gate
+
+Call `oh-my-app/release-ci/actions/codeql-gate` at a reviewed full SHA after
+`github/codeql-action/analyze`. Pass its `sarif-output` directory as `results`.
+The action reads only local SARIF, needs no token and fails on missing evidence
+or an emitted security finding scored 7.0 or higher. It checks the whole scan,
+including pre-existing findings. Run it for every required language on both
+ordinary PRs and exact release candidates. Keep optional scheduled scans
+separate from required PR checks.
